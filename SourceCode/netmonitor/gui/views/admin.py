@@ -78,6 +78,7 @@ class AdminView(ctk.CTkFrame):
                            command=self._clear_form).pack(side="right", padx=(0, 8))
         self.status = theme.WrappedLabel(users, text="", text_color=theme.MUTED, font=theme.CAPTION_FONT)
         self.status.pack(fill="x", padx=20, pady=(0, 8))
+        self.error = theme.ErrorBanner(users, before=self.status, fill="x", padx=20, pady=(0, 8))
 
         side = ctk.CTkFrame(content, fg_color="transparent")
         side.grid(row=0, column=1, sticky="new")
@@ -105,6 +106,7 @@ class AdminView(ctk.CTkFrame):
             variable.trace_add("write", self._settings_changed)
         self.limits_status = theme.WrappedLabel(settings, text="", font=theme.CAPTION_FONT)
         self.limits_status.pack(fill="x", padx=20, pady=(2, 6))
+        self.limits_error = theme.ErrorBanner(settings, before=self.limits_status, fill="x", padx=20, pady=(8, 0))
 
         history = ctk.CTkFrame(side, fg_color=theme.SURFACE)
         history.pack(fill="x")
@@ -117,6 +119,7 @@ class AdminView(ctk.CTkFrame):
                            **theme.DANGER).pack(anchor="w", padx=20)
         self.settings_status = theme.WrappedLabel(history, text="", font=theme.CAPTION_FONT)
         self.settings_status.pack(fill="x", padx=20, pady=(2, 6))
+        self.history_error = theme.ErrorBanner(history, before=self.settings_status, fill="x", padx=20, pady=(8, 0))
 
     def _show_form(self, reset=False):
         self.form_title.configure(text="Reset password for selected account" if reset else "New account")
@@ -167,15 +170,19 @@ class AdminView(ctk.CTkFrame):
         if self.save_button.cget("state") == "disabled":
             return
         self.saving = True
-        self._settings_changed()
+        self.limits_error.hide()
+        theme.loading(self.save_button, "Saving…")
         def saved(values):
             self.saving = False
+            theme.loaded(self.save_button)
             self._show_limits(values)
             self.limits_status.configure(text="Settings saved.", text_color=theme.GREEN)
         def failed(error):
             self.saving = False
+            theme.loaded(self.save_button)
             self._settings_changed()
-            self.limits_status.configure(text=str(error), text_color=theme.RED)
+            self.limits_status.configure(text="")
+            self.limits_error.show(error)
         run_async(services.save_settings, {key: variable.get() for key, variable in self.limits.items()},
                   on_done=saved, on_error=failed)
 
@@ -192,24 +199,32 @@ class AdminView(ctk.CTkFrame):
         self._show_error("Select a user in the table first.")
         return None
 
-    def _change(self, fn, *args, done):
-        """Run one account change in the background, then reload the table and report the result."""
+    def _change(self, fn, *args, done, pressed=None):
+        """Run one account change in the background, then reload the table and report the result.
+        pressed: the form button that started it, which shows the work running."""
         def finished(_):
+            for widget in (self.status, self.account_submit):
+                theme.loaded(widget)
             clear(self.username, self.password, self.confirm)
             self.status.configure(text=done, text_color=theme.GREEN)
             self.on_show()
+        self.error.hide()
+        if pressed:
+            theme.loading(pressed, "Saving…")
+        self.status.configure(text_color=theme.MUTED)
+        theme.loading(self.status, "Saving the account change…")
         run_async(fn, *args, on_done=finished, on_error=self._show_error)
 
     def add_user(self):
         name = self.username.get().strip().lower()
         self._change(services.add_user, name, self.password.get(), self.confirm.get(), ROLES[self.role.get()],
-                     done=f"Added {name} as {self.role.get()}.")
+                     done=f"Added {name} as {self.role.get()}.", pressed=self.account_submit)
 
     def reset_password(self):
         name = self._selected()
         if name:
             self._change(services.reset_password, name, self.password.get(), self.confirm.get(),
-                         done=f"Password of {name} changed.")
+                         done=f"Password of {name} changed.", pressed=self.account_submit)
 
     def set_role(self):
         name = self._selected()
@@ -224,11 +239,22 @@ class AdminView(ctk.CTkFrame):
     def clear_history(self):
         if messagebox.askyesno("Clear history", "Delete every device, ping result and alert stored for this "
                                                 "network? This cannot be undone.", parent=self):
-            self.settings_status.configure(text="Clearing...", text_color=theme.MUTED)
-            run_async(services.clear_history,
-                      on_done=lambda network: self.settings_status.configure(text=f"Cleared {network}.",
-                                                                             text_color=theme.GREEN),
-                      on_error=lambda error: self.settings_status.configure(text=str(error), text_color=theme.RED))
+            self.history_error.hide()
+            self.settings_status.configure(text_color=theme.MUTED)
+            theme.loading(self.settings_status, "Clearing the history…")
+
+            def cleared(network):
+                theme.loaded(self.settings_status)
+                self.settings_status.configure(text=f"Cleared {network}.", text_color=theme.GREEN)
+
+            def failed(error):
+                theme.loaded(self.settings_status)
+                self.settings_status.configure(text="")
+                self.history_error.show(error)
+            run_async(services.clear_history, on_done=cleared, on_error=failed)
 
     def _show_error(self, error):
-        self.status.configure(text=str(error), text_color=theme.RED)
+        for widget in (self.status, self.account_submit):
+            theme.loaded(widget)
+        self.status.configure(text="")
+        self.error.show(error)

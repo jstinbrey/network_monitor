@@ -1,9 +1,10 @@
 """Dashboard view with the network verdict, measurements, and findings."""
 from collections import Counter
+import tkinter as tk
 
 import customtkinter as ctk
 
-from netmonitor import services
+from netmonitor import config, services
 from netmonitor.gui import theme
 from netmonitor.gui.widgets.latency_chart import LatencyChart
 from netmonitor.gui.widgets.recommendation_card import SEVERITY_COLORS, SEVERITY_SOFT, badge
@@ -23,6 +24,49 @@ def chart_device_labels(stats):
     counts = Counter(labels)
     labels = [label if counts[label] == 1 else host.ip for host, label in zip(stats, labels)]
     return labels if len(set(labels)) == len(labels) else [host.ip for host in stats]
+
+
+class DiagnosePrompt(ctk.CTkToplevel):
+    """The modal pop-up shown each time the app opens: the network check is one click away."""
+
+    def __init__(self, dashboard):
+        app = dashboard.winfo_toplevel()
+        super().__init__(app, fg_color=theme.SURFACE)
+        self.withdraw()
+        theme.fade_in(self)
+        self.dashboard = dashboard
+        self.title("Diagnose Network")
+        self.transient(app)
+        self.resizable(False, False)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Escape>", lambda _: self.close())
+        self.bind("<Return>", lambda _: self.close(diagnose=True))
+
+        card = ctk.CTkFrame(self, fg_color="transparent")
+        card.pack(padx=24, pady=24)
+        theme.icon_badge(card, "diagnose", 44, theme.LIME_SOFT, theme.INK, 22).pack(anchor="w")
+        ctk.CTkLabel(card, text="Diagnose Network", font=theme.TITLE_FONT, anchor="w").pack(fill="x", pady=(12, 2))
+        ctk.CTkLabel(card, text="Check this PC, the router, the internet and DNS one step at a time, and see where "
+                                f"a problem is. It takes about {config.DIAG_PINGS} seconds.",
+                     text_color=theme.TEXT_2, anchor="w", justify="left", wraplength=352).pack(fill="x", pady=(0, 12))
+        actions = ctk.CTkFrame(card, fg_color="transparent")
+        actions.pack(fill="x", pady=(12, 0))
+        theme.ActionButton(actions, width=170, height=44, corner_radius=22, text="Not now",
+                           command=self.close).pack(side="left")
+        start = theme.ActionButton(actions, width=170, height=44, corner_radius=22, text="Diagnose network",
+                                   image=theme.icon("diagnose", theme.SURFACE), command=lambda: self.close(diagnose=True),
+                                   **theme.PRIMARY)
+        start.pack(side="right")
+        theme.centre(self)
+        self.deiconify()
+        self.grab_set()
+        self.after_idle(start.focus_set)
+
+    def close(self, diagnose=False):
+        self.destroy()
+        tk.Misc.focus_set(self.dashboard)
+        if diagnose:
+            self.dashboard.diagnose()
 
 
 class DashboardView(ctk.CTkFrame):
@@ -47,6 +91,8 @@ class DashboardView(ctk.CTkFrame):
         ctk.CTkLabel(header, text="Dashboard", font=theme.TITLE_FONT, anchor="w").pack(fill="x")
         self.network = ctk.CTkLabel(header, text="Reading network…", text_color=theme.MUTED, anchor="w")
         self.network.pack(fill="x")
+        theme.loading(self.network)
+        self.error = theme.ErrorBanner(self, after=header, fill="x", padx=theme.PAD, pady=(0, 8))
 
         content = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
         content.pack(fill="both", expand=True, padx=(theme.PAD, 4), pady=(0, 8))
@@ -119,6 +165,8 @@ class DashboardView(ctk.CTkFrame):
     def on_show(self):
         """Load the latest network summary and alerts when Dashboard opens."""
         if not self.busy:
+            self.error.hide()
+            theme.loading(self.network)
             run_async(services.dashboard, on_done=self._show, on_error=self._show_error)
         self.load_alerts()
 
@@ -150,64 +198,79 @@ class DashboardView(ctk.CTkFrame):
                 ctk.CTkLabel(self.alert_rows, text=text, text_color=color, anchor="w",
                              wraplength=640, justify="left").pack(fill="x", pady=2)
 
-    def _set_busy(self, busy):
-        self.busy = busy
-        state = "disabled" if busy else "normal"
-        self.retest_button.configure(state=state)
-        if self.app.is_admin:
-            self.scan_button.configure(state=state)
+    def _set_busy(self, pressed=None, text=None):
+        """pressed: the button whose work runs, showing text; the other one waits. No button: both are ready."""
+        self.busy = pressed is not None
+        if self.busy:
+            self.error.hide()
+        for button in (self.retest_button, getattr(self, "scan_button", None)):   # Scan is an Admin's only
+            if button is None:
+                continue
+            if pressed is None:
+                theme.loaded(button)
+                button.configure(state="normal")
+            elif button is pressed:
+                theme.loading(button, text)
+            else:
+                button.configure(state="disabled")
 
     def retest(self):
         """Ping the known devices and update the Dashboard."""
-        self._set_busy(True)
+        self._set_busy(self.retest_button, "Re-testing…")
         self.status.configure(text="Re-testing devices…", text_color=theme.MUTED)
         run_async(services.refresh_dashboard, on_done=self._refreshed, on_error=self._refresh_failed)
 
     def scan_and_refresh(self):
         """Scan and ping before loading the new totals."""
-        self._set_busy(True)
+        self._set_busy(self.scan_button, "Scanning…")
         self.status.configure(text="Scanning…", text_color=theme.MUTED)
         run_async(services.scan_and_refresh, lambda done, total: post(self._show_progress, (done, total)),
                   on_done=self._refreshed, on_error=self._refresh_failed)
 
     def _refreshed(self, data):
-        self._set_busy(False)
+        self._set_busy()
         self._show(data)
 
     def _refresh_failed(self, error):
-        self._set_busy(False)
+        self._set_busy()
         self._show_error(error)
 
     def diagnose(self):
         """Show the connection steps while diagnosis runs on a worker."""
-        self.diagnose_button.configure(state="disabled")
+        theme.loading(self.diagnose_button, "Diagnosing…")
         self.verdict.start()
         run_async(services.diagnose, lambda step: post(self.verdict.add_step, step),
                   on_done=self._show_verdict, on_error=self._diagnose_failed)
 
     def _show_verdict(self, verdict):
         self.verdict.show(verdict)
-        self.diagnose_button.configure(state="normal")
+        theme.loaded(self.diagnose_button)
+        self.on_show()                             # the router test was saved: reload the tiles and the chart
 
     def _diagnose_failed(self, error):
         self.verdict.show_error(error)
-        self.diagnose_button.configure(state="normal")
+        theme.loaded(self.diagnose_button)
 
     def _show_progress(self, progress):
         done, total = progress
+        if self.busy:
+            theme.loading(self.scan_button, f"Scanning {done * 100 // total}%" if done < total else "Re-testing…")
         self.status.configure(text=f"Scanning {done} / {total}" if done < total else "Re-testing devices…")
 
     def _show(self, data):
+        theme.loaded(self.network)
         summary, stats, recommendations, (link, note) = data
-        self.network.configure(text=link.ssid if link else "Wired connection" if note.startswith("Not on Wi-Fi")
-                               else "Wi-Fi details unavailable")
-        self.status.configure(text="" if summary.devices else "Open Devices to scan your network.", text_color=theme.MUTED)
+        wired = note.startswith(services.WIRED)
+        self.network.configure(text=link.ssid if link else "Wired connection (Ethernet)" if wired else
+                               "Not connected" if note == services.NOT_CONNECTED else "Wi-Fi details unavailable")
+        self.status.configure(text="" if summary.devices else "Open Devices to scan your network." if self.app.is_admin
+                              else "An administrator can scan the network to list its devices.", text_color=theme.MUTED)
 
         latency = summary.network_avg_ms
         self.values["Devices"].configure(text=str(summary.devices) if summary.devices else "—")
         self.values["Reachable"].configure(text=f"{summary.reachable} / {summary.devices}" if summary.devices else "—")
         self.values["Average latency"].configure(text=f"{latency:g} ms" if latency is not None else "—")
-        self.values["Wi-Fi signal"].configure(text=f"{link.signal_pct}%" if link else "—")
+        self.values["Wi-Fi signal"].configure(text=f"{link.signal_pct}%" if link else "Wired" if wired else "—")
         self.captions["Devices"].configure(text="On this network" if summary.devices else "Run a scan to begin")
         unknown = summary.devices - summary.reachable - summary.unreachable
         reachability = [f"{count} {label}" for count, label in ((summary.unreachable, "unreachable"),
@@ -216,7 +279,8 @@ class DashboardView(ctk.CTkFrame):
                                              ("From scans and tests" if summary.devices else "No devices yet"))
         self.captions["Average latency"].configure(text="Across stored tests" if latency is not None else "No replies yet")
         self.captions["Wi-Fi signal"].configure(text=f"{link.quality} · {link.band}" if link else
-                                               "Wired or offline" if note.startswith("Not on Wi-Fi") else "Unavailable")
+                                               "Ethernet · Wi-Fi not used" if wired else
+                                               "Not connected" if note == services.NOT_CONNECTED else "Unavailable")
 
         replies = [s for s in stats if s.avg_ms is not None]
         replied = replies[:MAX_BARS]
@@ -227,7 +291,10 @@ class DashboardView(ctk.CTkFrame):
                         on_pick=lambda i: self.app.open_device(replied[i].ip), distinct_labels=True)
         critical = [rec for rec in recommendations if rec.severity == "critical"]
         warnings = [rec for rec in recommendations if rec.severity == "warning"]
-        self.verdict.set_summary(summary.health_score, len(critical), len(warnings))
+        self.verdict.set_summary(summary.health_score, len(critical), len(warnings),
+                                 summary.health_tested, summary.health_devices)
+        if summary.health_score is None and summary.health_devices and not self.status.cget("text"):
+            self.status.configure(text="Re-test devices to measure the network's health.", text_color=theme.MUTED)
         self._show_findings(critical + warnings)
 
     def _show_findings(self, recs):
@@ -247,4 +314,6 @@ class DashboardView(ctk.CTkFrame):
                          text_color=theme.MUTED).pack(fill="x")
 
     def _show_error(self, error):
-        self.status.configure(text=str(error), text_color=theme.RED)
+        theme.loaded(self.network)
+        self.error.show(error)
+        self.status.configure(text="")

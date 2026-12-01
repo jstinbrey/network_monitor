@@ -19,6 +19,7 @@ class StatisticsView(ctk.CTkFrame):
     def __init__(self, parent, app):
         super().__init__(parent, fg_color="transparent")
         actions, _ = theme.page_heading(self, "Statistics", "Latency, loss, and jitter from every stored test")
+        self.error = theme.ErrorBanner(self, after=actions.master, fill="x", padx=theme.PAD, pady=(0, 12))
         self.refresh_button = theme.ActionButton(actions, text="Re-test devices", width=150, height=40,
                                                  corner_radius=20, image=theme.icon("refresh", size=16),
                                                  command=self.refresh)
@@ -59,23 +60,28 @@ class StatisticsView(ctk.CTkFrame):
 
     def on_show(self):
         """Reload from stored history each time the view is opened."""
+        self.error.hide()
+        theme.loading(self.status)
         run_async(services.stats, on_done=self._show_stats, on_error=self._show_error)
 
     def refresh(self):
         """Ping every known device again, then reload."""
-        self.refresh_button.configure(state="disabled")
-        self.status.configure(text="Pinging every device...", text_color=theme.MUTED)
+        self.error.hide()
+        theme.loading(self.refresh_button, "Re-testing…")
+        self.status.configure(text_color=theme.MUTED)
+        theme.loading(self.status, "Pinging every device…")
         run_async(services.refresh_all, on_done=self._refreshed, on_error=self._refresh_failed)
 
     def _refreshed(self, stats):
         self._show_stats(stats)
-        self.refresh_button.configure(state="normal")
+        theme.loaded(self.refresh_button)
 
     def _refresh_failed(self, error):
         self._show_error(error)
-        self.refresh_button.configure(state="normal")
+        theme.loaded(self.refresh_button)
 
     def _show_stats(self, stats):
+        theme.loaded(self.status)
         self.table.set_rows([{
             "hostname": s.hostname, "ip": s.ip, "avg": ms(s.avg_ms), "max": ms(s.max_ms),
             "loss": "No data" if s.loss_pct is None else f"{s.loss_pct:g}%",
@@ -114,4 +120,6 @@ class StatisticsView(ctk.CTkFrame):
             self.chart.plot([], [], "No ping tests stored for this device yet")
 
     def _show_error(self, error):
-        self.status.configure(text=str(error), text_color=theme.RED)
+        theme.loaded(self.status)
+        self.error.show(error)
+        self.status.configure(text="Showing the last stored results.", text_color=theme.MUTED)

@@ -4,7 +4,7 @@ import tkinter as tk
 import customtkinter as ctk
 import pytest
 
-from netmonitor.gui.theme import ActionButton, appearance_callback
+from netmonitor.gui.theme import ActionButton, appearance_callback, loaded, loading
 
 
 @pytest.fixture(scope="module")
@@ -32,6 +32,15 @@ def test_action_button_only_participates_in_tab_order_when_available(root):
     root.update_idletasks()
     assert root.tk_focusNext() is not button
     view.destroy()
+
+
+def test_loading_spinner_leaves_no_image_behind_on_a_label(root):
+    label = ctk.CTkLabel(root, text="Loading devices…")
+    loading(label)
+    assert str(label._label.cget("image"))                  # the spinner shows
+    loaded(label)
+    assert str(label._label.cget("image")) == "" and label.cget("compound") == "center"
+    label.destroy()
 
 
 def test_root_appearance_callback_survives_destruction_of_a_child(root):

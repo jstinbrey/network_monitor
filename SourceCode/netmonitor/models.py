@@ -141,7 +141,9 @@ class NetworkSummary:
     network_avg_ms: float | None
     best_host: str | None
     worst_host: str | None
-    health_score: int | None     # 0 to 100 when ping tests exist
+    health_score: int | None = None   # 0 to 100 (statistics.health), or None while too few devices were tested
+    health_tested: int = 0            # devices connected now with a test in the last HEALTH_WINDOW_H hours
+    health_devices: int = 0           # devices connected now
 
 
 @dataclass

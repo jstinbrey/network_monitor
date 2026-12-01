@@ -289,6 +289,17 @@ Tonal first. Cards separate from the canvas by color (Paper White on Bench Grey)
 
 Generous, consistent rounding: 20px on cards and the drawer, 12px on controls, table rows, tiles and menu items, full pills on buttons, chips, tags, filters and the search field. Avatars, icon badges and chart heads are circles. Icons are Lucide outlines at 1.8 stroke, 14–22px.
 
+## Motion
+
+Colour and opacity only. Button hover eases over 120ms (`ease`, cubic-bezier(0.25, 0.1, 0.25, 1)); pop-up windows fade in over 160ms (cubic-bezier(0.23, 1, 0.32, 1)) once they are fully painted. Screens and the device drawer change in one step: each is laid out off-window first, so it never appears blank, half-built or flashing white. Nothing slides: Tk repaints a moving frame in pieces, which tears. Tokens live in `gui/theme.py` (`EASE`, `EASE_OUT`, `HOVER_MS`, `FADE_MS`).
+
+Anything the user waits for shows a spinner (a three-quarter ring, one turn a second) in two places: the button they pressed, which keeps its colours and says what it is doing ("Scanning 45%", "Pinging…", "Diagnosing…") and cannot be pressed twice, and the status line under the page title. A screen loading its data shows the spinner on that status line; a refresh keeps the old text beside the spinner. Where a longer label would push its neighbours (the drawer's Ping), the spinner replaces only the icon. Helpers: `theme.loading(widget, text)` and `theme.loaded(widget)`.
+
+### Named Rules
+**The Whole-Frame Rule.** The user never sees a screen, drawer or pop-up being built. Lay it out where it can't be seen, then show it complete.
+
+**The Say-What's-Running Rule.** No wait without a spinner and a verb. A greyed-out button alone is not a loading state.
+
 ## Components
 
 ### Buttons
@@ -330,11 +341,19 @@ Generous, consistent rounding: 20px on cards and the drawer, 12px on controls, t
 ### Diagnosis card (signature)
 A Chart Paper card with the verdict as a headline, one plain sentence, and four steps (This PC → Router → Internet → DNS) as lime check circles joined by lines. A failed step turns Alarm Red with an ×; untested later steps are dashed and muted, never green. Each step is a Diagnosis Step (Pass, Fail or Not tested). The headline names the worst open finding even when every step connected ("2 security problems found"). The health score sits beside it as a small pill ("Health 58 / 100"), capped while anything critical is open, so the sentence always leads.
 
+Every launch opens a "Diagnose Network" modal over the Dashboard (lime icon badge, one sentence, Not now / Diagnose network). Diagnose network closes it and runs the check in this card; the header button stays for later runs.
+
 ### Heart monitor (signature)
 The continuous-ping chart: Instrument Ink paper, Signal Lime trace, amber dots for slower-than-usual replies, red × for lost ones, a 5 ms top that grows when a reply exceeds it, and the latest reply as a large mono readout.
 
 ### Device drawer (signature)
 A 440px panel over the right of the current view: name with a rename pencil, address line, status chip and one-line summary, four stat tiles, the last 10 tests against the device's usual time, a 24-hour uptime strip, open ports with "Check again", and Ping, Continuous ping and Traceroute pinned at the bottom.
+
+### Error banner
+Alarm Red Soft panel with a red border, an alert icon, the message in body text and a × to close, placed directly under the control that failed: the address bar in Ping and Traceroute, the page header elsewhere, above the actions in the drawer, inside the card in Admin. A refused address also outlines its field in red until the user types. The banner stays until the next action, the ×, or a successful retry. Errors never go in the subtitle under the page title.
+
+### Route picture (Traceroute)
+Each hop is an icon in a circle (This PC, router, ISP server, internet globe; a dashed "?" for no reply), captioned with its number and role (Your router, Your ISP, Internet, Destination), address and time. Arrows between hops are coloured by the time at the next hop (green to 50 ms, amber to 150 ms, red above) and dashed after a hop that did not reply. Rows snake left to right, then right to left, so every arrow stays short. The table of the same hops is one click away.
 
 ## Do's and Don'ts
 

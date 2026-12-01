@@ -26,10 +26,13 @@ def test_map_adds_router_only_clients_and_drops_overlay_on_another_network(monke
     info = models.NetworkInfo("pc", "192.168.1.4", "255.255.255.0", "192.168.1.0/24",
                               "192.168.1.1", "192.168.1.254", "192.168.1.1", 254)
     snapshot = router_clients.Snapshot("home", "2026-11-28T15:00", router_clients.read_table(COPIED))
-    monkeypatch.setattr(services, "_live", lambda: (info, {}, "home", [phone]))
+    arp = {phone.ip: phone.mac}                           # the phone is connected now
+    monkeypatch.setattr(services, "_live", lambda: (info, arp, "home", [phone]))
     devices, stats, _ = services.map_data(router_snapshot=snapshot)
-    assert [d.ip for d in devices] == ["192.168.1.2", "192.168.1.3"]
-    assert devices[0].router_ssid == "Main 5 GHz" and not devices[0].router_only
-    assert devices[1].router_only and stats[devices[1].ip].status == models.NO_DATA
-    monkeypatch.setattr(services, "_live", lambda: (info, {}, "guest", [phone]))
-    assert services.map_data(router_snapshot=snapshot)[0] == [phone]
+    by_ip = {d.ip: d for d in devices}
+    assert list(by_ip) == ["192.168.1.2", "192.168.1.4", "192.168.1.3"]       # .4 is this PC, never in its own ARP
+    assert by_ip["192.168.1.2"].router_ssid == "Main 5 GHz" and not by_ip["192.168.1.2"].router_only
+    assert by_ip["192.168.1.4"].is_self
+    assert by_ip["192.168.1.3"].router_only and stats["192.168.1.3"].status == models.NO_DATA
+    monkeypatch.setattr(services, "_live", lambda: (info, arp, "guest", [phone]))
+    assert [d.ip for d in services.map_data(router_snapshot=snapshot)[0]] == ["192.168.1.2", "192.168.1.4"]

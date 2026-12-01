@@ -28,7 +28,7 @@
   Host: {{ info.hostname }} ({{ info.local_ip }}) &nbsp;|&nbsp;
   Network: {{ info.cidr }} ({{ info.first_host }} to {{ info.last_host }}) &nbsp;|&nbsp;
   Gateway: {{ info.gateway or "none" }}
-  {% if wifi %}<br>Wi-Fi: {{ wifi }}{% endif %}
+  {% if wifi %}<br>Connection: {{ wifi }}{% endif %}
   {% if usage_bytes is not none %}<br>Data used today by this PC: {{ "%.2f" | format(usage_bytes / 1e9) }} GB{% endif %}
 </p>
 
@@ -48,7 +48,7 @@
 <table>
   <tr><th>IP Address</th><th>Hostname</th><th>MAC Address</th><th>Vendor</th><th>Status</th><th>Open Ports</th><th>Last Seen</th></tr>
   {% for d in devices %}
-  <tr><td>{{ d.ip }}</td><td>{{ d.hostname }}</td><td>{{ d.mac or "-" }}</td><td>{{ d.vendor }}</td>
+  <tr><td>{{ d.ip }}</td><td>{{ d.alias or d.hostname }}</td><td>{{ d.mac or "-" }}</td><td>{{ d.vendor }}</td>
       <td>{{ device_statuses.get(d.ip, labels['no-data']) }}</td><td>{{ ports.get(d.ip) | ports }}</td>
       <td>{{ d.last_seen }}</td></tr>
   {% endfor %}

@@ -71,11 +71,11 @@ class EcgChart(ctk.CTkFrame):
         self.canvas.delete("trace")
         if not self.points:
             return
-        last = self.points[-1][0]
+        first, last = self.points[0][0], self.points[-1][0]
         stride = (right - left) / max(1, self.points.maxlen - 1)
         previous = None
         for number, rtt, spike in self.points:
-            x = right - (last - number) * stride
+            x = left + (number - first) * stride    # fills from the left; scrolls once the window is full
             if rtt is None:
                 y, size = upper + (lower - upper) * 0.06, 3 * scale
                 self.canvas.create_line(x - size, y - size, x + size, y + size, fill=theme.PAPER_BAD, tags="trace")

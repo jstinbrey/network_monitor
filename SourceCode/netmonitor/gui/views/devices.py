@@ -31,7 +31,7 @@ class DevicesView(ctk.CTkFrame):
         self.devices, self.stats = {}, {}
         self.filter_name = "All"
         self.scan_started = self.last_scan = None
-        self.details_open = False
+        self.details_open = self.loaded_once = False
         self.request = 0
         self.menu = tk.Menu(self, tearoff=False)
 
@@ -51,6 +51,7 @@ class DevicesView(ctk.CTkFrame):
         self.status = theme.WrappedLabel(header, text="Loading devices…", text_color=theme.MUTED)
         self.status.pack(fill="x")
         self.progress = ctk.CTkProgressBar(header, width=210)
+        self.error = theme.ErrorBanner(self, after=header, fill="x", padx=theme.PAD, pady=(0, 12))
 
         toolbar = ctk.CTkFrame(self, fg_color="transparent")
         toolbar.pack(fill="x", padx=theme.PAD, pady=(0, 12))
@@ -106,6 +107,8 @@ class DevicesView(ctk.CTkFrame):
     def _load(self):
         self.request += 1
         request = self.request
+        self.error.hide()
+        theme.loading(self.status)
         run_async(services.device_overview,
                   on_done=lambda data: self._show_devices(*data) if request == self.request else None,
                   on_error=lambda error: self._show_error(error) if request == self.request else None)
@@ -116,7 +119,9 @@ class DevicesView(ctk.CTkFrame):
             return
         self.request += 1
         self.scan_started = monotonic()
-        self.scan_button.configure(state="disabled")
+        self.error.hide()
+        theme.loading(self.scan_button, "Scanning…")
+        theme.loaded(self.status)                     # the button and the progress bar show the scan
         self.status.configure(text="Scanning network…", text_color=theme.MUTED)
         self.progress.set(0)
         self.progress.pack(anchor="w", pady=(4, 0))
@@ -131,12 +136,13 @@ class DevicesView(ctk.CTkFrame):
     def _scan_ready(self):
         self.scan_started = None
         self.progress.pack_forget()
-        self.scan_button.configure(state=self.scan_state)
+        theme.loaded(self.scan_button)
 
     def _show_progress(self, progress):
         if self.scan_started is not None:
             done, total = progress
             self.progress.set(done / total)
+            theme.loading(self.scan_button, f"Scanning {done * 100 // total}%" if done < total else "Finishing…")
             self.status.configure(text=f"Scanning network · {done} of {total} addresses")
 
     def _show_info(self, info):
@@ -158,6 +164,8 @@ class DevicesView(ctk.CTkFrame):
             self.info.pack_forget()
 
     def _show_devices(self, devices, stats):
+        theme.loaded(self.status)
+        self.loaded_once = True
         self.devices = {device.ip: device for device in devices}
         self.stats = dict(stats)
         self._render()
@@ -211,7 +219,7 @@ class DevicesView(ctk.CTkFrame):
         if self.scan_started is not None:
             return
         if not rows:
-            summary = "No devices yet. Run a network scan to get started."
+            summary = "No devices yet. Run a network scan to get started." if self.loaded_once else "Loading devices…"
         elif not visible:
             summary = "No devices match this search and filter."
         else:
@@ -264,4 +272,7 @@ class DevicesView(ctk.CTkFrame):
 
     def _show_error(self, error):
         self._scan_ready()
-        self.status.configure(text=str(error), text_color=theme.RED)
+        theme.loaded(self.status)
+        self.error.show(error)
+        self.loaded_once = True                     # not "Loading devices…" any more
+        self._render()                              # the status line goes back to the device summary

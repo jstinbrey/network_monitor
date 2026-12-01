@@ -33,9 +33,10 @@ class PingView(ctk.CTkFrame):
 
         bar = ctk.CTkFrame(self, fg_color=theme.SURFACE, corner_radius=20)
         bar.pack(fill="x", padx=theme.PAD, pady=(0, 16))
-        picker = ctk.CTkFrame(bar, fg_color=theme.SUBTLE, corner_radius=22, border_width=1,
-                              border_color=theme.BORDER_CONTROL)
+        self.picker = picker = ctk.CTkFrame(bar, fg_color=theme.SUBTLE, corner_radius=22, border_width=1,
+                                            border_color=theme.BORDER_CONTROL)
         picker.pack(side="left", fill="x", expand=True, padx=(12, 10), pady=12)
+        self.bad_input = False                     # the address was refused: the field stays outlined in red
         self.device_icon = ctk.CTkLabel(picker, text="", image=theme.icon("devices", size=16),
                                         width=30, height=30, corner_radius=15, fg_color=theme.SURFACE)
         self.device_icon.pack(side="left", padx=(6, 3))
@@ -45,9 +46,9 @@ class PingView(ctk.CTkFrame):
         self.ip_entry.set("")
         self.ip_entry.pack(side="left", fill="x", expand=True, padx=(0, 8), pady=4)
         self.ip_entry.bind("<Return>", lambda _: self.run())
-        self.ip_entry.bind("<KeyRelease>", lambda _: self._choose_device(self.ip_entry.get()))
-        self.ip_entry.bind("<FocusIn>", lambda _: picker.configure(border_color=theme.INK, border_width=2))
-        self.ip_entry.bind("<FocusOut>", lambda _: picker.configure(border_color=theme.BORDER_CONTROL, border_width=1))
+        self.ip_entry.bind("<KeyRelease>", self._typed)
+        self.ip_entry.bind("<FocusIn>", lambda _: self._outline())
+        self.ip_entry.bind("<FocusOut>", lambda _: self._outline())
         self.mode = theme.SegmentedButton(bar, values=["Packets", "Continuous"], height=40, corner_radius=20,
                                           command=lambda _: self._mode_changed())
         self.mode.set("Packets")
@@ -63,6 +64,7 @@ class PingView(ctk.CTkFrame):
                                              command=self.run, **theme.PRIMARY)
         self.run_button.pack(side="left", padx=(0, 12))
 
+        self.error = theme.ErrorBanner(self, after=bar, fill="x", padx=theme.PAD, pady=(0, 12))
         self.result_area = middle = ctk.CTkFrame(self, fg_color="transparent")
         middle.pack(fill="both", expand=True, padx=theme.PAD, pady=(0, 12))
         middle.grid_columnconfigure(0, weight=2, uniform="ping")
@@ -124,6 +126,7 @@ class PingView(ctk.CTkFrame):
             run_async(services.run_ping_many, ips, on_done=self._show_batch, on_error=self._show_error)
 
     def _family_changed(self):
+        self._clear_error()
         self.ip_entry.set("")
         self._choose_device("")
         self.choices.clear()
@@ -181,6 +184,8 @@ class PingView(ctk.CTkFrame):
             ip = services.validate_ip(self.choices[target].ip if target in self.choices else target,
                                       int(self.family.get()[-1]))
         except ValueError as error:
+            self.bad_input = True
+            self._outline()
             return self._show_error(error)
         if self.mode.get() == "Continuous":
             return self._start(ip)
@@ -194,7 +199,7 @@ class PingView(ctk.CTkFrame):
         run_async(services.run_ping, ip, count, on_done=self._show_result, on_error=self._show_error)
 
     def _start(self, ip):
-        self._busy(f"Preparing continuous ping to {ip}…")
+        self._busy(f"Preparing continuous ping to {ip}…", "Starting…")
         self.ip_entry.configure(state="disabled")
         self.mode.configure(state="disabled")
         run_async(services.prepare_continuous_ping, ip, on_done=lambda prepared: self._start_prepared(ip, prepared),
@@ -210,6 +215,8 @@ class PingView(ctk.CTkFrame):
         except OSError as error:
             self._show_error(error)
             return
+        theme.loaded(self.run_button)
+        theme.loaded(self.result)                   # the live timer and chart show it running from here
         self.ecg.clear()
         self.replies = 0
         self.live_started = monotonic()
@@ -244,7 +251,7 @@ class PingView(ctk.CTkFrame):
     def stop(self):
         """Stop and store the session. stop_continuous_ping waits for ping to end, so it runs in a worker."""
         handle, self.handle = self.handle, None
-        self.run_button.configure(text="Stopping...", state="disabled")
+        theme.loading(self.run_button, "Stopping…")
         run_async(services.stop_continuous_ping, handle, on_done=self._stopped, on_error=self._show_error)
 
     def _stopped(self, verdict):
@@ -255,6 +262,8 @@ class PingView(ctk.CTkFrame):
 
     def _ready(self):
         """No test running: the button starts a new one."""
+        theme.loaded(self.run_button)
+        theme.loaded(self.result)
         self.run_button.configure(state="normal", text="Start" if self.mode.get() == "Continuous" else "Run ping",
                                   image=theme.icon("play", theme.ON_INK, 16))
         self.ip_entry.configure(state="normal")
@@ -273,10 +282,31 @@ class PingView(ctk.CTkFrame):
         self.log.see("end")
         self.log.configure(state="disabled")
 
-    def _busy(self, message):
-        self.run_button.configure(state="disabled")
+    def _typed(self, _event):
+        self._choose_device(self.ip_entry.get())
+        if self.bad_input:                         # the user is fixing the address
+            self._clear_error()
+
+    def _clear_error(self):
+        self.bad_input = False
+        self._outline()
+        self.error.hide()
+
+    def _outline(self):
+        """The address field's border: red while its address is refused, dark while it has focus."""
+        try:
+            focused = str(self.focus_get() or "").startswith(str(self.ip_entry))
+        except KeyError:                           # Tk cannot name the open dropdown list
+            focused = False
+        self.picker.configure(border_color=theme.RED if self.bad_input else theme.INK if focused else
+                              theme.BORDER_CONTROL, border_width=2 if self.bad_input or focused else 1)
+
+    def _busy(self, message, button_text="Pinging…"):
+        self._clear_error()
+        theme.loading(self.run_button, button_text)
         self.family.configure(state="disabled")
-        self.result.configure(text=message, text_color=theme.MUTED)
+        self.result.configure(text_color=theme.MUTED)
+        theme.loading(self.result, message)
 
     def _show_result(self, result):
         self._log(f"--- {result.ip} at {result.timestamp[11:]} ---\n" + "\n".join(result.raw_lines) + "\n")
@@ -315,6 +345,7 @@ class PingView(ctk.CTkFrame):
     def _show_error(self, error):
         if not self.winfo_exists():
             return
-        self.result.configure(text=str(error), text_color=theme.RED)
+        self.error.show(error)                      # under the address bar, where the user is looking
+        self.result.configure(text=f"Choose a device or enter an {self.family.get()} address.", text_color=theme.MUTED)
         if not self.handle:                         # nothing running any more: the button may start a test
             self._ready()

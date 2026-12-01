@@ -90,3 +90,17 @@ def test_a_real_ipv6_trace_to_windows_loopback():
 def test_an_unknown_target_is_refused():
     with pytest.raises(ValueError):
         services.start_traceroute("   ", None, None)
+
+
+def test_route_picture_snakes_so_each_arrow_stays_short():
+    from netmonitor.gui.widgets.route_canvas import route_positions
+    points = route_positions(7, width=500, spacing=150, row_height=100, margin=50)
+    assert [y for _, y in points] == [50, 50, 50, 150, 150, 150, 250]          # 3 per row in 500 px
+    assert [x for x, _ in points] == [50, 250, 450, 450, 250, 50, 50]          # then right to left, then left
+
+
+def test_reached_means_the_last_hop_is_the_target_and_answered():
+    assert tracer.reached([Hop(1, [1.0, 1.0, 1.0], "192.168.1.1")], "192.168.1.1")
+    assert not tracer.reached([Hop(1, [None, None, None], "192.168.1.1")], "192.168.1.1")
+    assert not tracer.reached([Hop(1, [1.0, 1.0, 1.0], "192.168.1.1")], "8.8.8.8")
+    assert not tracer.reached([], "8.8.8.8")

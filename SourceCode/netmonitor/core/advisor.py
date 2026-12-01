@@ -79,7 +79,7 @@ def recommend(devices: list[Device], stats: list[HostStats],
 
     for d in devices:
         s = by_ip.get(d.ip)
-        name = f"{d.hostname} ({d.ip})"
+        name = f"{d.alias or d.hostname} ({d.ip})"
         has_replies = s is not None and s.avg_ms is not None
         measured = f"Packet loss {s.loss_pct:g}%, average latency {s.avg_ms:g} ms." if has_replies else ""
 
@@ -118,11 +118,21 @@ def recommend(devices: list[Device], stats: list[HostStats],
                 "Expect poor voice and video call quality on this device.")
         open_ports = (ports or {}).get(d.ip, [])
         risky = [p for p in open_ports if p["risk"] == "high"]
-        if risky:
+        plain_text = [p for p in risky if p["port"] in config.CRITICAL_PORTS]
+        sharing = [p for p in risky if p["port"] not in config.CRITICAL_PORTS]
+        if plain_text:
             add("critical", "Open ports", d,
-                f"Risky port open on {name}: " + ", ".join(f"{p['service']} ({p['port']})" for p in risky),
-                "These services send logins unencrypted or are common targets for worms and password guessing.",
+                f"Risky port open on {name}: " + ", ".join(f"{p['service']} ({p['port']})" for p in plain_text),
+                "These services send logins as plain text, and routers and cameras often keep default passwords "
+                "on them.",
                 "Turn the service off if it is not needed, or block the port in the device's firewall.")
+        if sharing:
+            add("warning", "Open ports", d,
+                f"Port to review on {name}: " + ", ".join(f"{p['service']} ({p['port']})" for p in sharing),
+                "File sharing (SMB) and Remote Desktop (RDP) are normal on Windows PCs that use them, but worms "
+                "and password guessing target these ports.",
+                "If this device does not share files or allow remote access, turn that off or block the port in "
+                "its firewall. Otherwise keep it updated and use strong passwords.")
         if d.is_gateway and any(p["port"] == 80 for p in open_ports):
             add("info", "Open ports", d, "The router's admin page uses unencrypted HTTP",
                 "Port 80 is open on the gateway, so its admin password crosses the network in plain text.",

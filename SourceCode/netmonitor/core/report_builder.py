@@ -43,8 +43,11 @@ def build(data: dict, fmt: str, folder: Path = None) -> Path:
     now = datetime.now()
     data = OPTIONAL | data | {"generated_at": now.strftime("%Y-%m-%d %H:%M:%S"), "labels": STATUS_LABELS}
     data["device_statuses"] = {s.ip: STATUS_LABELS[s.status] for s in data["stats"]}
-    score = data["summary"].health_score
-    data["health_text"] = f"{score} / 100" if score is not None else STATUS_LABELS[NO_DATA]
+    summary = data["summary"]
+    coverage = (f" ({summary.health_tested} of {summary.health_devices} connected devices tested in the last "
+                f"{config.HEALTH_WINDOW_H} h)" if summary.health_devices else "")
+    data["health_text"] = (f"{summary.health_score} / 100{coverage}" if summary.health_score is not None else
+                           f"Not enough recent tests{coverage}" if summary.health_devices else STATUS_LABELS[NO_DATA])
     folder = folder or config.OUTPUT_DIR
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"report_{now:%Y%m%d_%H%M%S_%f}.{fmt}"   # microseconds: two reports never share a name
@@ -98,7 +101,7 @@ def _pdf(data: dict, path: Path):
              text(f"Host: {info.hostname} ({info.local_ip})  |  Network: {info.cidr} ({info.first_host} to "
                   f"{info.last_host})  |  Gateway: {info.gateway or 'none'}")]
     if data["wifi"]:
-        story.append(text(f"Wi-Fi: {data['wifi']}"))
+        story.append(text(f"Connection: {data['wifi']}"))
     if data["usage_bytes"] is not None:
         story.append(text(f"Data used today by this PC: {data['usage_bytes'] / 1e9:.2f} GB"))
 
@@ -113,7 +116,7 @@ def _pdf(data: dict, path: Path):
 
     story.append(Paragraph(f"Devices Detected ({len(devices)})", heading))
     story.append(table(["IP Address", "Hostname", "MAC Address", "Vendor", "Status", "Open Ports", "Last Seen"],
-                       [[d.ip, d.hostname, d.mac or "-", d.vendor,
+                       [[d.ip, d.alias or d.hostname, d.mac or "-", d.vendor,
                          data["device_statuses"].get(d.ip, STATUS_LABELS[NO_DATA]),
                          ports_text(data["ports"].get(d.ip)), d.last_seen.replace("T", " ")] for d in devices],
                        [0.11, 0.18, 0.17, 0.15, 0.12, 0.14, 0.13])

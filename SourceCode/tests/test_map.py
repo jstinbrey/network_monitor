@@ -66,9 +66,25 @@ def test_map_data_marks_risky_ports_and_shared_macs_only(tmp_path, monkeypatch):
     found = [GATEWAY, PC, PHONE, TV, printer]
     store.save_scan(found, NETWORK)
     monkeypatch.setattr(services, "_live", lambda: (info, arp, NETWORK, found))
+    monkeypatch.setattr(services.discovery, "read_ipv6_neighbours", lambda ip: {})   # not this PC's real neighbours
     store.save_port_check(PC.ip, [{"port": 23, "service": "Telnet", "risk": "high"}], NETWORK)
     store.save_ping(pinger.build_result(GATEWAY.ip, 4, [2.0] * 4), NETWORK)
-    store.save_ping(pinger.build_result(printer.ip, 4, []), NETWORK)            # asleep: red node, but no badge
+    store.save_ping(pinger.build_result(printer.ip, 4, []), NETWORK)            # left the network: not in the ARP table
     devices, host_stats, issues = services.map_data()
-    assert len(devices) == 5 and host_stats[GATEWAY.ip].avg_ms == 2.0 and host_stats[printer.ip].status == models.OFFLINE
+    assert [d.ip for d in devices] == [GATEWAY.ip, PHONE.ip, PC.ip, TV.ip, "192.168.1.10"]   # connected now only
+    assert host_stats[GATEWAY.ip].avg_ms == 2.0 and printer.ip not in host_stats
     assert issues == {PC.ip, TV.ip, "192.168.1.10"}                         # the new phone has its red ring instead
+
+
+def test_map_draws_connected_devices_no_scan_has_saved_yet(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.setattr(services.discovery, "read_ipv6_neighbours", lambda ip: {})
+    info = NetworkInfo("pc", PC.ip, "255.255.255.0", "192.168.1.0/24", "192.168.1.1", "192.168.1.254",
+                       GATEWAY.ip, 254)
+    printer = Device(ip="192.168.1.20", mac="ee", hostname="printer")
+    arp = {GATEWAY.ip: "aa", "192.168.1.21": "ee", "192.168.1.30": "ff"}   # the printer moved; ff joined after the scan
+    monkeypatch.setattr(services, "_live", lambda: (info, arp, NETWORK, [GATEWAY, PC, printer]))
+    devices = {d.ip: d for d in services.map_data()[0]}
+    assert list(devices) == [GATEWAY.ip, PC.ip, "192.168.1.21", "192.168.1.30"]
+    assert devices["192.168.1.21"].hostname == "printer" and devices["192.168.1.21"].known
+    assert devices["192.168.1.30"].hostname == "Unknown" and not devices["192.168.1.30"].known

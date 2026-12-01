@@ -6,6 +6,7 @@ import customtkinter as ctk
 from netmonitor import services
 from netmonitor.gui import theme
 from netmonitor.gui.widgets.latency_chart import LatencyChart
+from netmonitor.gui.widgets.route_canvas import RouteCanvas
 from netmonitor.gui.worker import post, run_async
 
 COLUMNS = [("hop", "Hop", 42), ("address", "Router", 195), ("segment", "Segment", 126),
@@ -33,8 +34,9 @@ class TracerouteView(ctk.CTkFrame):
                                           image=theme.icon("traceroute", theme.ON_INK, 16),
                                           command=self.trace, **theme.PRIMARY)
         self.button.pack(side="right", padx=12, pady=12)
-        picker = ctk.CTkFrame(bar, fg_color=theme.SUBTLE, corner_radius=20, border_width=1,
-                              border_color=theme.BORDER_CONTROL)
+        self.picker = picker = ctk.CTkFrame(bar, fg_color=theme.SUBTLE, corner_radius=20, border_width=1,
+                                            border_color=theme.BORDER_CONTROL)
+        self.bad_input = False                     # the target was refused: the field stays outlined in red
         picker.pack(side="left", fill="x", expand=True, padx=(12, 10))
         self.target = theme.ComboBox(picker, width=208, height=32, corner_radius=16, values=[], fg_color=theme.SUBTLE,
                                      button_color=theme.SUBTLE, button_hover_color=theme.BORDER, border_width=0,
@@ -42,8 +44,9 @@ class TracerouteView(ctk.CTkFrame):
         self.target.set("")
         self.target.pack(fill="x", expand=True, padx=12, pady=4)
         self.target.bind("<Return>", lambda event: self.trace())
-        self.target.bind("<FocusIn>", lambda _: picker.configure(border_color=theme.INK, border_width=2))
-        self.target.bind("<FocusOut>", lambda _: picker.configure(border_color=theme.BORDER_CONTROL, border_width=1))
+        self.target.bind("<FocusIn>", lambda _: self._outline())
+        self.target.bind("<FocusOut>", lambda _: self._outline())
+        self.target.bind("<KeyRelease>", lambda _: self.bad_input and self._clear_error())
         for label in ("Router", "1.1.1.1", "google.com"):
             shortcut = theme.ActionButton(bar, text=label, width=72, height=28, corner_radius=14,
                                           fg_color=theme.SUBTLE, border_width=0,
@@ -52,6 +55,7 @@ class TracerouteView(ctk.CTkFrame):
             if label == "1.1.1.1":
                 self.cloudflare = shortcut
 
+        self.error = theme.ErrorBanner(self, after=bar, fill="x", padx=theme.PAD, pady=(0, 16))
         result = ctk.CTkFrame(self, fg_color=theme.SURFACE)
         result.pack(fill="x", padx=theme.PAD, pady=(0, 16))
         theme.icon_badge(result, "traceroute", 36, theme.SUBTLE, theme.TEXT, 18).pack(side="left", padx=16, pady=12)
@@ -67,10 +71,21 @@ class TracerouteView(ctk.CTkFrame):
         bottom.pack(side="bottom", fill="x", padx=12, pady=(0, 8))
         theme.ActionButton(bottom, text="Hop chart", width=88, height=32, command=self._toggle_chart,
                            image=theme.icon("statistics", size=14), **theme.GHOST).pack(side="right")
+        self.table_button = theme.ActionButton(bottom, text="Table", width=80, height=32, command=self._toggle_table,
+                                               image=theme.icon("reports", size=14), **theme.GHOST)
+        self.table_button.pack(side="right")
         theme.WrappedLabel(bottom, text="Three probes per hop. Some routers skip replies and still forward traffic.",
                            font=theme.CAPTION_FONT, text_color=theme.MUTED).pack(side="left", fill="x", expand=True)
-        rows = ctk.CTkFrame(card, fg_color="transparent")
-        rows.pack(fill="both", expand=True, padx=8, pady=8)
+        # The route as a picture (shown first), or the same hops as a table.
+        self.picture = ctk.CTkFrame(card, fg_color="transparent")
+        self.picture.pack(fill="both", expand=True, padx=8, pady=8)
+        self.route = RouteCanvas(self.picture)
+        route_scroll = ctk.CTkScrollbar(self.picture, command=self.route.yview)
+        route_scroll.pack(side="right", fill="y")
+        self.route.configure(yscrollcommand=route_scroll.set)
+        self.route.pack(side="left", fill="both", expand=True)
+        self.route.bind("<MouseWheel>", lambda event: self.route.yview_scroll(-1 if event.delta > 0 else 1, "units"))
+        self.rows = rows = ctk.CTkFrame(card, fg_color="transparent")
         self.table = ttk.Treeview(rows, columns=[key for key, _, _ in COLUMNS], show="headings", height=10)
         for key, title, width in COLUMNS:
             self.table.heading(key, text=title, anchor="w")
@@ -83,7 +98,6 @@ class TracerouteView(ctk.CTkFrame):
         self.table.pack(side="left", fill="both", expand=True)
 
         self.chart = LatencyChart(card, height=1.6)
-        self.chart_anchor = rows
 
     def _choose_target(self, value):
         selected = self._target_address()
@@ -122,7 +136,22 @@ class TracerouteView(ctk.CTkFrame):
             self.target.configure(values=list(self.targets))
             self._set_target(address)
 
+    def _clear_error(self):
+        self.bad_input = False
+        self._outline()
+        self.error.hide()
+
+    def _outline(self):
+        """The target field's border: red while its target is refused, dark while it has focus."""
+        try:
+            focused = str(self.focus_get() or "").startswith(str(self.target))
+        except KeyError:                           # Tk cannot name the open dropdown list
+            focused = False
+        self.picker.configure(border_color=theme.RED if self.bad_input else theme.INK if focused else
+                              theme.BORDER_CONTROL, border_width=2 if self.bad_input or focused else 1)
+
     def _family_changed(self):
+        self._clear_error()
         self.targets.clear()
         self.target.set("")
         self.target.configure(values=[])
@@ -141,8 +170,17 @@ class TracerouteView(ctk.CTkFrame):
         if self.chart.winfo_manager():
             self.chart.pack_forget()
         else:
-            self.chart.pack(side="bottom", before=self.chart_anchor, fill="x", padx=8, pady=(0, 8))
+            body = self.rows if self.rows.winfo_manager() else self.picture
+            self.chart.pack(side="bottom", before=body, fill="x", padx=8, pady=(0, 8))
             self._draw_chart()
+
+    def _toggle_table(self):
+        """Switch between the route picture and the table of the same hops."""
+        table = not self.rows.winfo_manager()
+        (self.picture if table else self.rows).pack_forget()
+        (self.rows if table else self.picture).pack(fill="both", expand=True, padx=8, pady=8)
+        self.table_button.configure(text="Picture" if table else "Table",
+                                    image=theme.icon("traceroute" if table else "reports", size=14))
 
     def on_show(self, ip=None):
         """ip: trace this device now (the device panel's Traceroute button)."""
@@ -158,14 +196,17 @@ class TracerouteView(ctk.CTkFrame):
         if self.button.cget("state") == "disabled":
             return
         if self.handle:                              # the button reads Stop while a trace runs
-            self.button.configure(text="Stopping…", state="disabled")
+            theme.loading(self.button, "Stopping…")
             self.handle.stop()
             return
+        self._clear_error()
         self.table.delete(*self.table.get_children())
         self.hops = []
+        self.route.show([])
         self._draw_chart()
-        self.verdict.configure(text="Tracing the route…", text_color=theme.MUTED)
-        self.button.configure(state="disabled")
+        self.verdict.configure(text_color=theme.MUTED)
+        theme.loading(self.verdict, "Tracing the route…")   # spins until the last hop
+        theme.loading(self.button, "Starting…")
         self.family.configure(state="disabled")
         self.status.configure(text="Starting...", text_color=theme.MUTED)
         # Hops arrive on tracert's own reading thread, so post() carries each one to the UI thread.
@@ -176,6 +217,7 @@ class TracerouteView(ctk.CTkFrame):
     def _started(self, handle):
         if self.winfo_exists() and self.button.cget("state") == "disabled":
             self.handle = handle
+            theme.loaded(self.button)
             self.button.configure(text="Stop", state="normal", image=theme.icon("stop", theme.ON_INK, 16))
 
     def _add_hop(self, hop):
@@ -187,6 +229,8 @@ class TracerouteView(ctk.CTkFrame):
         average = f"{hop.avg_ms:g} ms" if hop.avg_ms is not None else "—"
         self.table.insert("", "end", tags=(tag,), values=[
             hop.number, hop.address or "No reply", services.hop_segment(hop), *times, average, f"{hop.loss_pct:g}%"])
+        self.route.show(self.hops)
+        self.route.yview_moveto(1)                   # keep the newest hop in view
         self._draw_chart()
         self.status.configure(text=f"Hop {hop.number}...")
 
@@ -198,8 +242,11 @@ class TracerouteView(ctk.CTkFrame):
     def _done(self, result):
         if not self.winfo_exists():
             return
-        hops, status, sentence = result
+        hops, status, sentence, reached = result
         self.handle = None
+        self.route.show(hops, reached)
+        theme.loaded(self.button)
+        theme.loaded(self.verdict)
         self.verdict.configure(text=sentence, text_color=VERDICT_COLORS[status])
         self.status.configure(text="1 hop" if len(hops) == 1 else f"{len(hops)} hops")
         self.button.configure(text="Trace", state="normal", image=theme.icon("traceroute", theme.ON_INK, 16))
@@ -208,7 +255,12 @@ class TracerouteView(ctk.CTkFrame):
     def _show_error(self, error):
         if not self.winfo_exists():
             return
-        self.verdict.configure(text=str(error), text_color=theme.RED)
+        theme.loaded(self.button)
+        theme.loaded(self.verdict)
+        self.error.show(error)                       # under the target bar, where the user is looking
+        self.bad_input = isinstance(error, ValueError)   # a refused address or hostname: outline the field
+        self._outline()
+        self.verdict.configure(text="Choose a device or enter an IP address or hostname.", text_color=theme.TEXT)
         self.status.configure(text="")
         self.button.configure(state="normal")
         if not self.handle:

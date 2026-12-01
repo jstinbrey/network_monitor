@@ -1,5 +1,6 @@
 """Tests for core/report_builder.py (Feature 4: the report generator)."""
 import csv
+from dataclasses import replace
 
 import pytest
 
@@ -13,8 +14,10 @@ INFO = NetworkInfo("my-pc", "192.168.1.37", "255.255.255.0", "192.168.1.0/24",
 def report_data(devices):
     pings = [pinger.build_result(d.ip, 4, [3.0, 5.0, 4.0]) for d in devices]
     stats = [statistics.host_stats(d, [p]) for d, p in zip(devices, pings)]
+    score, tested = statistics.health(stats)                    # as services._with_health sets it
+    summary = replace(statistics.summary(stats), health_score=score, health_tested=tested, health_devices=len(stats))
     return {"info": INFO, "devices": devices, "pings": pings, "stats": stats,
-            "summary": statistics.summary(stats), "recommendations": advisor.recommend(devices, stats)}
+            "summary": summary, "recommendations": advisor.recommend(devices, stats)}
 
 
 DEVICES = [Device(ip="192.168.1.1", hostname="Gateway", mac="aa-bb", replied_icmp=True, vendor="Huawei"),
@@ -78,11 +81,11 @@ def test_open_ports_alerts_wifi_and_data_use(tmp_path):
                   "Download above the 5 Mbps limit for 10 s: 9.1 Mbps.", dismissed=True)
     html = report_builder.build(report_data(DEVICES) | {
         "ports": {"192.168.1.1": [TELNET]}, "events": [alert], "usage_bytes": 1.234e9,
-        "wifi": "Excellent signal (92%, -43 dBm) on 5 GHz channel 40, WPA2-Personal"}, "html", tmp_path
+        "wifi": "Wi-Fi · Excellent signal (92%, -43 dBm) on 5 GHz channel 40, WPA2-Personal"}, "html", tmp_path
     ).read_text(encoding="utf-8")
     assert "<td>Telnet (23)</td>" in html and "<td>Not checked</td>" in html     # checked, and never checked
     assert "Recent Alerts" in html and "2026-11-22 09:30:00" in html and "Dismissed" in html
-    assert "Wi-Fi: Excellent signal (92%" in html and "Data used today by this PC: 1.23 GB" in html
+    assert "Connection: Wi-Fi · Excellent signal (92%" in html and "Data used today by this PC: 1.23 GB" in html
     assert "No alerts recorded" in report_builder.build(report_data(DEVICES), "html", tmp_path).read_text(
         encoding="utf-8")
 
@@ -108,3 +111,20 @@ def test_pdf_has_every_section_and_survives_markup_in_names(tmp_path):
     assert full.suffix == ".pdf" and full.read_bytes().startswith(b"%PDF")   # the <script> hostname did not break it
     empty = report_builder.build(report_data([]), "pdf", tmp_path / "empty")
     assert empty.read_bytes().startswith(b"%PDF")
+
+
+def test_delete_report_removes_only_report_files_in_the_output_folder(tmp_path, monkeypatch):
+    from netmonitor import config, services
+    monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path)
+    report = tmp_path / "report_20261201_101500_000001.html"
+    other = tmp_path / "notes.html"
+    outside = tmp_path.parent / "report_20261201_101500_000002.html"
+    for path in (report, other, outside):
+        path.write_text("x")
+    for refused in (other, outside, tmp_path / "report_x.exe", tmp_path / ".." / outside.name):
+        with pytest.raises(ValueError):
+            services.delete_report(refused)
+    services.delete_report(report)
+    assert not report.exists() and other.exists() and outside.exists()
+    services.delete_report(report)                 # already gone (deleted in Explorer): no error
+    outside.unlink()

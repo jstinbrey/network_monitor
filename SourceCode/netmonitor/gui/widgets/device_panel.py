@@ -27,7 +27,17 @@ def ports_line(open_ports):
     if not open_ports:
         return f"Open ports: none of the {len(config.COMMON_PORTS)} common ports", theme.GREEN
     text = "Open ports: " + ", ".join(f"{p['service']} ({p['port']})" for p in open_ports)
-    return text, theme.RED if any(p["risk"] == "high" for p in open_ports) else theme.MUTED
+    tones = {port_tone(p)[1] for p in open_ports}
+    return text, theme.RED if theme.RED in tones else theme.AMBER if theme.AMBER in tones else theme.MUTED
+
+
+def port_tone(port):
+    """(chip label, text colour, chip colour) for one open port, matching the advisor's severity."""
+    if port["risk"] != "high":
+        return "Info", theme.BLUE, theme.BLUE_SOFT
+    if port["port"] in config.CRITICAL_PORTS:
+        return "Review", theme.RED, theme.RED_SOFT
+    return "Review", theme.AMBER, theme.AMBER_SOFT
 
 
 def verdict(stats):
@@ -154,6 +164,7 @@ class DevicePanel(ctk.CTkFrame):
         self.status = theme.WrappedLabel(footer, text="", font=theme.CAPTION_FONT, text_color=theme.MUTED)
         controls = ctk.CTkFrame(footer, fg_color="transparent")
         controls.pack(fill="x")
+        self.error = theme.ErrorBanner(footer, before=controls, fill="x", pady=(0, 6))
         self.ping_button = theme.ActionButton(controls, text="Ping", width=80, height=40, corner_radius=20,
                                                image=theme.icon("ping", theme.ON_INK, 16),
                                                command=self.ping, **theme.PRIMARY)
@@ -184,16 +195,20 @@ class DevicePanel(ctk.CTkFrame):
             label.configure(text="—")
         self.chart.plot([], [], "")
         self._show_ports(None)
-        self._notice("Loading device details…")
+        self._notice("Loading device details…", busy=True)
         self.content._parent_canvas.yview_moveto(0)
+        if self.winfo_manager() != "place":           # laid out past the window's right edge, so it appears whole
+            self._position(hidden=True)
+            self.update_idletasks()
         self._position()
         self.lift()
         self.focus_first()
         self._load(clear_status=True)
 
-    def _position(self):
+    def _position(self, hidden=False):
         margin = round(self._apply_widget_scaling(12))
-        tk.Place.place_configure(self, relx=1, x=-margin, y=margin, relheight=1, height=-2 * margin, anchor="ne")
+        tk.Place.place_configure(self, relx=1, x=self.winfo_reqwidth() if hidden else -margin, y=margin,
+                                 relheight=1, height=-2 * margin, anchor="ne")
 
     def _set_scaling(self, *args):
         super()._set_scaling(*args)
@@ -222,7 +237,8 @@ class DevicePanel(ctk.CTkFrame):
         def failed(error):
             if request == self.request and self.winfo_exists():
                 self._set_busy(False)
-                self._notice(str(error), theme.RED)
+                self._notice()
+                self.error.show(error)
         run_async(service, *args, on_done=complete, on_error=failed)
 
     def _set_busy(self, busy):
@@ -230,6 +246,8 @@ class DevicePanel(ctk.CTkFrame):
         ipv6 = bool(self.ip and ":" in self.ip)
         for button in (self.ping_button, self.port_button, self.rename_button, self.known_button):
             if button:
+                if not busy:
+                    theme.loaded(button)
                 disabled = busy or ipv6 and button is not self.ping_button or button is self.known_button and self.known
                 button.configure(state="disabled" if disabled else "normal")
 
@@ -240,8 +258,13 @@ class DevicePanel(ctk.CTkFrame):
             self._show(detail)
         self._run(services.device_detail, self.ip, done=loaded)
 
-    def _notice(self, message="", color=theme.MUTED):
+    def _notice(self, message="", color=theme.MUTED, busy=False):
+        """A line above the actions; busy=True adds the spinner while that work runs."""
+        theme.loaded(self.status)
         self.status.configure(text=message, text_color=color)
+        if busy:                                    # a new action: the last error no longer applies
+            self.error.hide()
+            theme.loading(self.status)
         if message:
             self.status.pack(before=self.ping_button.master, fill="x", pady=(0, 4))
         else:
@@ -308,17 +331,17 @@ class DevicePanel(ctk.CTkFrame):
             row = ctk.CTkFrame(self.port_rows, fg_color=theme.SUBTLE, corner_radius=12)
             row.pack(fill="x", pady=(0, 4))
             ctk.CTkLabel(row, text=str(port["port"]), width=48, font=theme.MONO_FONT).pack(side="left", padx=8, pady=5)
-            risk = port["risk"] == "high"
-            ctk.CTkLabel(row, text="Review" if risk else "Info", height=22, corner_radius=11, padx=8,
-                         text_color=theme.RED if risk else theme.BLUE,
-                         fg_color=theme.RED_SOFT if risk else theme.BLUE_SOFT).pack(side="right", padx=8)
+            label, color, chip = port_tone(port)
+            ctk.CTkLabel(row, text=label, height=22, corner_radius=11, padx=8, text_color=color,
+                         fg_color=chip).pack(side="right", padx=8)
             theme.WrappedLabel(row, text=port["service"]).pack(side="left", fill="x", expand=True)
 
     def ping(self):
         if self.busy:
             return
-        self._notice(f"Pinging {self.ip}…")
+        self._notice(f"Pinging {self.ip}…", busy=True)
         self._set_busy(True)
+        theme.loading(self.ping_button)                # no room for longer text: the line above says it
         self._run(services.run_ping, self.ip, done=self._pinged)
 
     def _pinged(self, result):
@@ -337,16 +360,18 @@ class DevicePanel(ctk.CTkFrame):
         if not self.app.user:
             self._ask_admin("mark this device as known", "Sign in and mark", DevicePanel.mark_known)
         elif not self.busy:
-            self._notice("Marking device as known…")
+            self._notice("Marking device as known…", busy=True)
             self._set_busy(True)
+            theme.loading(self.known_button, "Marking…")
             self._run(services.mark_known, self.ip, done=lambda _: self._load(clear_status=True))
 
     def check_ports(self):
         if not self.app.user:
             self._ask_admin("check ports", "Sign in and check", DevicePanel.check_ports)
         elif not self.busy:
-            self._notice(f"Checking {len(config.COMMON_PORTS)} common ports…")
+            self._notice(f"Checking {len(config.COMMON_PORTS)} common ports…", busy=True)
             self._set_busy(True)
+            theme.loading(self.port_button, "Checking…")
             self._run(services.check_ports, self.ip, done=self._saved)
 
     def rename(self):
@@ -355,7 +380,9 @@ class DevicePanel(ctk.CTkFrame):
         elif not self.busy:
             dialog = ctk.CTkInputDialog(title="Rename device", text=f"Name for {self.ip}\nLeave empty to use its hostname.")
             if (name := dialog.get_input()) is not None:
+                self._notice("Saving the name…", busy=True)
                 self._set_busy(True)
+                theme.loading(self.rename_button)
                 self._run(services.set_alias, self.ip, name, done=self._saved)
 
     def _saved(self, detail):

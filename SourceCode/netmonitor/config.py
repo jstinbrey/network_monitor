@@ -50,13 +50,21 @@ LOSS_WARN_PCT = 5           # packet loss above this is "weak connectivity"
 JITTER_WARN_MS = 30         # jitter above this hurts voice and video
 GATEWAY_LOSS_WARN_PCT = 25  # gateway loss at or above this is "unstable"
 
+# --- Health score (statistics.health) ----------------------------------------
+HEALTH_WINDOW_H = 24        # only tests from the last 24 hours count: the network as it is now
+# The last diagnosis's internet or DNS problem, by its status: down or broken costs 40, slow costs 15.
+HEALTH_DIAGNOSIS_PENALTY = {"bad": 40, "warn": 15}
+
 # --- Feature 5 bonus: port check ------------------------------------------
 PORT_TIMEOUT_S = 0.5
 COMMON_PORTS = {
     21: "FTP", 22: "SSH", 23: "Telnet", 53: "DNS", 80: "HTTP",
     139: "NetBIOS", 443: "HTTPS", 445: "SMB", 3389: "RDP", 8080: "HTTP-alt",
 }
-RISKY_PORTS = {21, 23, 445, 3389}   # unencrypted or commonly attacked services
+RISKY_PORTS = {21, 23, 445, 3389}   # unencrypted or commonly attacked services: flagged for review
+# FTP and Telnet send passwords as plain text, often to routers with default logins: critical. SMB (445) and
+# RDP (3389) are normal on Windows PCs that share files or allow remote access: a warning to review.
+CRITICAL_PORTS = {21, 23}
 
 # --- Accounts and roles ---------------------------------------------------
 AUTH_ITERATIONS = 600_000   # PBKDF2-SHA256 rounds (OWASP guidance); about 0.2 s on this PC

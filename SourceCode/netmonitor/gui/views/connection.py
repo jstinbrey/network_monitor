@@ -24,7 +24,7 @@ class ConnectionView(ctk.CTkFrame):
         super().__init__(parent, fg_color="transparent")
         self.app = app
         self.limits = dict(config.SETTING_DEFAULTS)
-        actions, _ = theme.page_heading(self, "Connection", "This PC’s Wi-Fi link and the data it moves")
+        actions, _ = theme.page_heading(self, "Connection", "This PC’s network link, Wi-Fi or wired, and the data it moves")
         self.live = ctk.CTkLabel(actions, text="Live · every second", fg_color=theme.LIME_SOFT, font=theme.CAPTION_FONT,
                                  corner_radius=16, height=32, padx=10)
         wifi_row = ctk.CTkFrame(self, fg_color="transparent")
@@ -35,7 +35,8 @@ class ConnectionView(ctk.CTkFrame):
         link.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
         link_header = ctk.CTkFrame(link, fg_color="transparent")
         link_header.pack(fill="x", padx=16, pady=(12, 4))
-        theme.icon_badge(link_header, "wifi", 36, theme.GREEN_SOFT, theme.GREEN, 18).pack(side="left", padx=(0, 10))
+        self.link_badge = theme.icon_badge(link_header, "wifi", 36, theme.GREEN_SOFT, theme.GREEN, 18)
+        self.link_badge.pack(side="left", padx=(0, 10))
         self.signal = ctk.CTkLabel(link_header, text="", font=(theme.SANS_SEMIBOLD, 28))
         self.signal.pack(side="right")
         self.wifi_verdict = theme.WrappedLabel(link_header, text="Reading Wi-Fi…", font=theme.CARD_FONT,
@@ -82,30 +83,49 @@ class ConnectionView(ctk.CTkFrame):
         self.axes.tick_params(colors=TEXT)
         for spine in self.axes.spines.values():
             spine.set_color(theme.PAPER_GRID)
-        self.axes.set_xlim(-config.BW_WINDOW_S, 0)
+        self.axes.set_xlim(0, config.BW_WINDOW_S)          # fills from the left, then scrolls
         self.axes.set_ylim(0, 1)
-        self.axes.set_xlabel("seconds ago", color=TEXT)
+        self.axes.set_xlabel("seconds", color=TEXT)
         self.axes.set_ylabel("Mbps", color=TEXT)
         self.down_line, = self.axes.plot([], [], color=DOWN_COLOR, linewidth=1.6, label="Download")
         self.up_line, = self.axes.plot([], [], color=UP_COLOR, linewidth=1.6, label="Upload")
         self.down_limit = self.axes.axhline(0, color=TEXT, linestyle="--", linewidth=1, visible=False)
         self.up_limit = self.axes.axhline(0, color=TEXT, linestyle=":", linewidth=1, visible=False)
-        self.axes.legend(loc="upper left", facecolor=BACKGROUND, edgecolor=theme.PAPER_GRID, labelcolor=TEXT)
+        self.axes.legend(loc="lower left", bbox_to_anchor=(0, 1), ncol=2, frameon=False, labelcolor=TEXT,
+                         borderaxespad=0)                 # above the plot: the line now starts under the corner
         self.canvas = FigureCanvasTkAgg(self.figure, master=plot)
-        self.canvas.get_tk_widget().configure(height=130)
+        self.canvas.get_tk_widget().configure(height=130, background=BACKGROUND)   # no white flash before a draw
         self.canvas.get_tk_widget().pack(fill="both", expand=True, padx=8, pady=(0, 8))
 
     def on_show(self):
         """The limits may have changed in Admin > Settings, and the Wi-Fi signal moves, so both are read each time."""
         run_async(services.settings, on_done=self._set_limits)
-        run_async(services.wifi_details, on_done=self._show_wifi,
-                  on_error=lambda error: self.wifi_verdict.configure(text=str(error), text_color=theme.RED))
+        theme.loading(self.wifi_verdict)
+        run_async(services.wifi_details, on_done=self._show_wifi, on_error=self._wifi_failed)
         self.redraw_bandwidth()
+
+    def _wifi_failed(self, error):
+        theme.loaded(self.wifi_verdict)
+        self.wifi_verdict.configure(text=str(error), text_color=theme.RED)
 
     def _show_wifi(self, details):
         if not self.winfo_exists():
             return
-        link, note, nearby, advice = details
+        theme.loaded(self.wifi_verdict)
+        link, note, nearby, advice, wired = details
+        self.link_badge.winfo_children()[0].configure(image=theme.icon("connection" if wired else "wifi", theme.GREEN, 18))
+        if wired:                                   # Ethernet is a full connection: only the Wi-Fi parts do not apply
+            adapter, mbps = wired
+            speed = "" if not mbps else f"{mbps / 1000:g} Gbps" if mbps >= 1000 else f"{mbps} Mbps"
+            self.wifi_verdict.configure(text="Wired connection (Ethernet)", text_color=theme.GREEN)
+            self.signal.configure(text=speed)
+            self.wifi_details.configure(text=(
+                f"Adapter {adapter}" + (f" · link speed {speed} (agreed with the router or switch, not measured "
+                                        "speed)" if speed else "") +
+                "\nWi-Fi is not used, so signal strength and nearby networks do not apply."))
+            self.nearby_note.configure(text="Not scanned on a wired connection.")
+            self.nearby.plot([], [], "", unit="access points")
+            return
         if not link:
             self.wifi_verdict.configure(text=note, text_color=theme.MUTED)
             self.wifi_details.configure(text="")
@@ -143,7 +163,7 @@ class ConnectionView(ctk.CTkFrame):
         now, s = samples[-1]
         self.live.pack()
         cap = self.limits["bw_daily_gb"]
-        xs = [t - now for t, _ in samples]
+        xs = [t - samples[0][0] for t, _ in samples]    # the oldest kept reading at the left edge
         down = [sample.down_mbps for _, sample in samples]
         up = [sample.up_mbps for _, sample in samples]
         self.down_line.set_data(xs, down)
@@ -151,6 +171,7 @@ class ConnectionView(ctk.CTkFrame):
         peak = max(down)
         top = max(1, self.limits["bw_down_mbps"], self.limits["bw_up_mbps"], peak, max(up))
         self.axes.set_ylim(0, top * 1.2)
+        self.axes.set_xlim(0, max(config.BW_WINDOW_S, xs[-1]))   # late readings: keep the newest one on screen
         self.canvas.draw_idle()
 
         used = f"{s.today_bytes / 1e9:.2f} GB"

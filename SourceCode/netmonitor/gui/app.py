@@ -10,7 +10,7 @@ from netmonitor import config, models, services
 from netmonitor.gui import theme, worker
 from netmonitor.gui.views.admin import AdminView
 from netmonitor.gui.views.connection import ConnectionView
-from netmonitor.gui.views.dashboard import DashboardView
+from netmonitor.gui.views.dashboard import DashboardView, DiagnosePrompt
 from netmonitor.gui.views.devices import DevicesView
 from netmonitor.gui.views.login import LoginView
 from netmonitor.gui.views.map import MapView
@@ -23,10 +23,11 @@ from netmonitor.gui.widgets.alert_bar import AlertBar
 from netmonitor.gui.widgets.device_panel import DevicePanel
 from netmonitor.gui.worker import run_async
 
-VIEWS = [("Dashboard", DashboardView), ("Devices", DevicesView), ("Map", MapView), ("Ping", PingView),
-         ("Traceroute", TracerouteView), ("Connection", ConnectionView), ("Statistics", StatisticsView),
-         ("Reports", ReportsView), ("Security", SecurityView)]   # sidebar order
-ADMIN_VIEWS = [("Admin", AdminView)]   # built only for administrators, so a User's window never contains them
+VIEWS = [("Dashboard", DashboardView), ("Map", MapView), ("Ping", PingView), ("Traceroute", TracerouteView),
+         ("Connection", ConnectionView), ("Reports", ReportsView), ("Security", SecurityView)]
+# Built only for administrators, so a User's or guest's window never contains them. Devices and Statistics list
+# what scans found, and only an administrator can scan.
+ADMIN_VIEWS = [("Devices", DevicesView), ("Statistics", StatisticsView), ("Admin", AdminView)]
 # Sidebar groups: (label, [(view, icon)]). "Manage" is shown only to administrators.
 NAV_GROUPS = [("Monitor", [("Dashboard", "dashboard"), ("Devices", "devices"), ("Map", "map")]),
               ("Test", [("Ping", "ping"), ("Traceroute", "traceroute"), ("Connection", "connection")]),
@@ -54,6 +55,13 @@ class App(ctk.CTk):
 
         self.user = self.main = self.panel = self.current = self.login = None
         self.start(None)                              # signing in is optional: everyone starts as a guest
+        self.after_idle(self._offer_diagnosis)        # every launch, once the window is up
+
+    def _offer_diagnosis(self):
+        if not self.winfo_ismapped():             # CustomTkinter shows the window inside mainloop: wait for it
+            self.after(50, self._offer_diagnosis)
+        elif self.current == "Dashboard" and not self.login:
+            DiagnosePrompt(self.views["Dashboard"])
 
     @property
     def is_admin(self):
@@ -133,28 +141,47 @@ class App(ctk.CTk):
         return buttons
 
     def show(self, name, **kwargs):
-        """Mount only the active view while retaining the state of views already visited."""
-        if name not in self.views:
-            self.views[name] = self.view_types[name](self.main, self)
-        if self.current and self.current != name:
-            self.close_device(restore_focus=False)
-            self.views[self.current].grid_remove()
-        self.current = name
+        """Mount only the active view while retaining the state of views already visited.
+
+        The new view is laid out just right of the window, where Windows clips it away, then swapped in
+        at the same size, so it never appears blank or half-built.
+        """
         for key, button in self.buttons.items():
             on = key == name
             button.configure(fg_color=theme.INK if on else "transparent", hover_color=theme.INK if on else theme.SUBTLE,
                              text_color=theme.ON_INK if on else theme.TEXT_2,
                              image=theme.icon(ICONS[key], theme.LIME_ON_INK if on else theme.TEXT_2))
+        self.update_idletasks()                       # the sidebar answers the click before a slow first build
+        if name not in self.views:
+            self.views[name] = self.view_types[name](self.main, self)
+        old = self.views[self.current] if self.current and self.current != name else None
+        if old:
+            self.close_device(restore_focus=False)
+        self.current = name
         view = self.views[name]
-        view.grid(row=1, column=1, sticky="nsew")
-        view.focus_set()
-        view.on_show(**kwargs)
+        if old:
+            tk.Place.place_configure(view, x=self.main.winfo_width(), y=old.winfo_y(),
+                                     width=old.winfo_width(), height=old.winfo_height())
+        else:
+            view.grid(row=1, column=1, sticky="nsew")
+        try:
+            view.focus_set()
+            view.on_show(**kwargs)
+            self.update_idletasks()
+        finally:
+            if old:
+                tk.Place.place_forget(view)
+                view.grid(row=1, column=1, sticky="nsew")
+                old.grid_remove()
 
     def _show_network(self, result):
         link, note = result
         if self.main:   # not signed in or out while netsh ran
-            self.ssid.configure(text=f" {link.ssid}" if link else f" {'Wired or offline' if note else 'No network'}",
-                                image=theme.icon("wifi", theme.GREEN if link else theme.MUTED, 16))
+            wired = note.startswith(services.WIRED)
+            self.ssid.configure(text=f" {link.ssid}" if link else " Ethernet" if wired else
+                                " Not connected" if note == services.NOT_CONNECTED else " Wi-Fi details hidden",
+                                image=theme.icon("connection" if wired else "wifi",
+                                                 theme.GREEN if link or wired else theme.MUTED, 16))
 
     def _sample_bandwidth(self):
         """Once a second while the window is open: this PC's download and upload rates, and any limit just passed."""
@@ -207,17 +234,23 @@ class App(ctk.CTk):
         self._watch_job = self.after(round(self._watch_minutes * 60_000), self._watch_tick)   # reschedule first
         if not self._watch_busy:                  # a check still running (a slow scan) is not started twice
             self._watch_busy = True
+            theme.loading(self.watch_label, "Watch · checking now…")
             run_async(services.watch_tick, on_done=self._watched, on_error=self._watch_failed)
 
-    def _watched(self, events):
+    def _watch_checked(self):
         self._watch_busy = False
+        theme.loaded(self.watch_label)
+        self.watch_label.configure(text=f"Watch ●  every {self._watch_minutes:g} min")
+
+    def _watched(self, events):
+        self._watch_checked()
         for event in events:
             self.alert(event)
         if self._watch_job and self.current == "Map":
             self.views["Map"].refresh_after_watch()
 
     def _watch_failed(self, error):
-        self._watch_busy = False
+        self._watch_checked()
         self.alert(models.Event(None, datetime.now().isoformat(timespec="seconds"), "watch", "warning", None, None,
                                 f"A watch check failed: {error}"))   # not stored: id None, so Dismiss only hides it
 

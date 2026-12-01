@@ -43,13 +43,32 @@ def test_summary_with_one_unreachable_host():
                             host("192.168.1.3", None, 100.0, models.OFFLINE)])
     assert (s.devices, s.reachable, s.unreachable, s.network_avg_ms) == (3, 2, 1, 15.0)
     assert (s.best_host, s.worst_host) == ("192.168.1.1", "192.168.1.2")
-    assert s.health_score == 83                 # 100 - 50 * 1/3
+    assert s.health_score is None               # the health score is health()'s, from recent tests only
 
 
 def test_health_score_penalties():
-    assert statistics.summary([host("192.168.1.1", 10.0)]).health_score == 100
-    assert statistics.summary([host("192.168.1.1", 150.0)]).health_score == 80            # latency: (150-50)/5 = 20
-    assert statistics.summary([host("192.168.1.1", 10.0, loss=25.0)]).health_score == 75  # loss: 25
+    assert statistics.health([host("192.168.1.1", 10.0)]) == (100, 1)
+    assert statistics.health([host("192.168.1.1", 150.0)]) == (80, 1)            # latency: (150-50)/5 = 20
+    assert statistics.health([host("192.168.1.1", 10.0, loss=25.0)]) == (75, 1)  # loss: 25
+    assert statistics.health([host("192.168.1.1", 10.0), host("192.168.1.2", 20.0),
+                              host("192.168.1.3", None, 100.0, models.OFFLINE)]) == (83, 3)   # 100 - 50 * 1/3
+
+
+def test_health_needs_half_the_devices_tested():
+    untested = models.HostStats("192.168.1.9", "tv", 0, None, None, None, None, None, models.NO_DATA)
+    assert statistics.health([host("192.168.1.1", 2.0), untested]) == (100, 1)                  # 1 of 2: enough
+    assert statistics.health([host("192.168.1.1", 2.0), untested, untested]) == (None, 1)       # 1 of 3: not
+    assert statistics.health([]) == (None, 0)
+
+
+def test_health_counts_the_diagnosis_internet_and_dns_problems_only():
+    def found(status, where):
+        return models.Verdict(status, where, "", [], "", "")
+    router = [host("192.168.1.1", 2.0)]
+    assert statistics.health(router, found("bad", "ISP"))[0] == 60          # internet down: -40
+    assert statistics.health(router, found("warn", "DNS"))[0] == 85         # slow DNS: -15
+    assert statistics.health(router, found("bad", "Router"))[0] == 100      # shows in the router's own test
+    assert statistics.health(router, found("good", "None"))[0] == 100
 
 
 def test_summary_of_nothing():

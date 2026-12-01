@@ -19,6 +19,7 @@ class LoginView(ctk.CTkToplevel):
     def __init__(self, parent, title, description, submit, on_success, on_cancel, admin_only=False):
         super().__init__(parent, fg_color=theme.SURFACE)
         self.withdraw()
+        theme.fade_in(self)
         self.title(title)
         self.transient(parent)
         self.resizable(False, False)
@@ -59,10 +60,8 @@ class LoginView(ctk.CTkToplevel):
                                     image=theme.icon("radar" if submit == "Sign in and scan" else "log-in",
                                                      theme.SURFACE), **theme.PRIMARY)
         self.button.pack(side="right")
-        self.update_idletasks()
-        x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_reqwidth()) // 2
-        y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_reqheight()) // 2
-        self.geometry(f"+{x}+{y}")
+        theme.loading(self.button)                # "Checking account…" until needs_setup answers
+        theme.centre(self)
         self.deiconify()
         self.grab_set()
         self.after_idle(self.username.focus_set)
@@ -103,6 +102,7 @@ class LoginView(ctk.CTkToplevel):
         self._sync_lock()
 
     def _sync_lock(self):
+        theme.loaded(self.button)
         wait = 0 if self.setup else services.login_lock_seconds()
         self.button.configure(text=f"Try again in {wait} s" if wait else self.submit_text,
                               state="disabled" if wait else "normal")
@@ -113,7 +113,7 @@ class LoginView(ctk.CTkToplevel):
         if self.button.cget("state") == "disabled":
             return
         self.busy = True
-        self.button.configure(state="disabled")
+        theme.loading(self.button, "Creating account…" if self.setup else "Signing in…")
         self.cancel.configure(state="disabled")
         self.error.pack_forget()
         credentials = (self.username.get(), self.password.get())

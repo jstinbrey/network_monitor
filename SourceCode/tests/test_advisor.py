@@ -33,6 +33,12 @@ def test_unreachable_host():
     assert titles([PC], [stats(PC, None, 100.0, None, models.OFFLINE)], "warning") == ["pc (192.168.1.20) is unreachable"]
 
 
+def test_a_name_the_admin_gave_wins_over_the_hostname():
+    named = Device(ip="192.168.1.20", hostname="pc", alias="Printer")
+    assert titles([named], [stats(named, None, 100.0, None, models.OFFLINE)], "warning") == \
+        ["Printer (192.168.1.20) is unreachable"]
+
+
 def test_weak_connectivity_thresholds():
     assert titles([PC], [stats(PC, loss=5.0)], "warning") == []                    # exactly at the limit is fine
     assert titles([PC], [stats(PC, loss=12.5)], "warning") == ["Weak connectivity to pc (192.168.1.20)"]
@@ -80,3 +86,12 @@ def test_a_clean_arp_table_adds_nothing():
 
 def test_device_that_was_never_pinged_raises_nothing():
     assert len(advisor.recommend([PC], [stats(PC, None, None, None, models.NO_DATA)])) == 2
+
+
+def test_plain_text_logins_are_critical_and_windows_sharing_is_a_warning():
+    ports = {PC.ip: [{"port": 23, "service": "Telnet", "risk": "high"}, {"port": 445, "service": "SMB", "risk": "high"},
+                     {"port": 3389, "service": "RDP", "risk": "high"}, {"port": 443, "service": "HTTPS", "risk": "normal"}]}
+    found = [(r.severity, r.title) for r in advisor.recommend([PC], [stats(PC)], ports=ports)
+             if r.category == "Open ports"]
+    assert found == [("critical", "Risky port open on pc (192.168.1.20): Telnet (23)"),
+                     ("warning", "Port to review on pc (192.168.1.20): SMB (445), RDP (3389)")]

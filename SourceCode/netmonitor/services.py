@@ -10,6 +10,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from subprocess import TimeoutExpired
 
 from netmonitor import config, models, store
@@ -202,14 +203,15 @@ def _trace_address(target, version):
 def start_traceroute(target, on_hop, on_done, version=None):
     """Feature 2 extension: trace the route to an IP address or a name; returns the running trace, for Stop.
 
-    on_hop(hop) is called as each hop arrives, and on_done((hops, status, sentence)) at the end,
-    both from the trace's own thread.
+    on_hop(hop) is called as each hop arrives, and on_done((hops, status, sentence, reached)) at the end,
+    both from the trace's own thread. reached: the last hop is the target.
     """
     ip = _trace_address(target, version)
 
     def done(hops):
         _running.discard(trace)
-        on_done((hops, *(("info", "Stopped.") if trace.stopped else tracer.analyse(hops, ip))))
+        on_done((hops, *(("info", "Stopped.") if trace.stopped else tracer.analyse(hops, ip)),
+                 tracer.reached(hops, ip)))
 
     trace = tracer.Traceroute(ip, on_hop, done)
     _running.add(trace)
@@ -235,6 +237,7 @@ def diagnose(on_step=None):
         return "no reply" if stats.avg_ms is None else f"{stats.avg_ms:g} ms"
 
     m = models.Measurements()
+    router_test = None                            # the router's PingResult, when it could be tested
     try:
         started = _network_snapshot()
     except RuntimeError:                          # not connected to any network
@@ -248,9 +251,10 @@ def diagnose(on_step=None):
     if m.wifi:
         step("Wi-Fi", m.wifi.signal_pct >= config.WIFI_WEAK_PCT, f"{m.wifi.signal_pct}%, {m.wifi.band}")
     else:
-        step("Wi-Fi", None, "not used" if note.startswith("Not on Wi-Fi") else "no details")
+        step("Wi-Fi", None, "not used (wired)" if note.startswith(WIRED) else "no details")
     if usable and info.gateway:
         results = pinger.ping_many([info.gateway, *config.INTERNET_TARGETS], config.DIAG_PINGS)
+        router_test = results[0]
         m.gateway, *internet = [statistics.host_stats(models.Device(ip=r.ip), [r]) for r in results]
         m.internet = min(internet, key=lambda s: (s.loss_pct, s.avg_ms or math.inf))   # the better target
         step("Router", m.gateway.avg_ms is not None, short(m.gateway))
@@ -262,16 +266,20 @@ def diagnose(on_step=None):
         step("DNS", m.dns_ms is not None, "no answer" if m.dns_ms is None else f"{m.dns_ms:g} ms")
     verdict = diagnosis.verdict(m)
     if started:
-        _confirm_network(started)
+        if router_test:              # kept like any ping test, so the Dashboard shows the router's latency
+            _record([router_test], started)
+        else:
+            _confirm_network(started)
         _last_verdict = (started.key, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), verdict)
     return verdict
 
 
 def devices(version=4):
-    """Device picker targets for one address family on the current LAN."""
+    """Device picker targets for one address family: the devices connected now (so the list is not empty for a
+    User or guest, who cannot scan), then every other saved device, which may be back."""
+    info, arp, _, stored = _live()
     if version == 4:
-        return _current()[1]
-    info, _, _, stored = _live()
+        return _saved_and_connected(info, arp, stored)
     neighbours = discovery.read_ipv6_neighbours(info.local_ip)
     return [replace(device, ip=ip) for device in discovery.merge_ipv6(stored, neighbours)
             for ip in device.ipv6_addresses]
@@ -303,8 +311,11 @@ def refresh_all():
 
 
 def _refresh_all(started):
+    """Ping every saved device and every device connected now (a User or guest cannot scan, so on a network
+    nobody scanned the connected ones are all there is). Returns the saved devices' statistics."""
     devices = _with_vendor(store.get_devices(started.key))
-    _record(pinger.ping_many([device.ip for device in devices]), started)
+    targets = _saved_and_connected(started.info, started.neighbours, devices)
+    _record(pinger.ping_many([device.ip for device in targets]), started)
     return _stats(devices, started.key)
 
 
@@ -394,8 +405,10 @@ def read_router_clients(text):
 
 
 def map_data(update=None, router_snapshot=None):
-    """Map view: (devices, {ip: HostStats}, IPs with a finding) for the network this PC is on now.
+    """Map view: (devices, {ip: HostStats}, IPs with a finding) for the devices connected to this network now.
 
+    Connected now: this PC, the router, and every device in the live ARP table, including ones no scan has saved
+    yet. Devices that left stay in the Devices view but not on the map.
     update: "ping" pings every known device first; "scan" (Admin) scans for devices first, then pings them.
     A finding is a security one: a risky open port, or the device's MAC answering for several IPs in the live
     ARP table. Offline and slow devices already show in their node and link colours; new ones have a red ring.
@@ -410,6 +423,7 @@ def map_data(update=None, router_snapshot=None):
         info, arp, network, devices = _live(started)
     else:
         info, arp, network, devices = _live()
+    devices = _connected(info, arp, devices)
     host_stats = _stats(devices, network)
     recs = _advice(info, arp, network, devices, host_stats, None)
     macs = list(arp.values())
@@ -423,39 +437,85 @@ def map_data(update=None, router_snapshot=None):
     return devices, stats_by_ip, issues
 
 
+def _connected(info, arp, devices):
+    """The devices connected now: this PC, the router, and each device in the live ARP table, saved or not yet.
+
+    A saved device found at a new IP keeps its name; one no scan has saved is new unless its MAC is in the baseline.
+    """
+    here = {d.ip for d in devices if (d.mac and arp.get(d.ip) == d.mac) or d.ip in (info.local_ip, info.gateway)}
+    moved = {d.mac: d for d in devices if d.mac and d.ip not in here}
+    baseline = {d.mac for d in devices if d.known and d.mac}            # no baseline yet: the first scan will make one
+    unsaved = [replace(moved[mac], ip=ip) if mac in moved else models.Device(
+        ip, mac, "Gateway" if ip == info.gateway else "Unknown", is_gateway=ip == info.gateway,
+        known=mac in baseline or not baseline) for ip, mac in arp.items() if ip not in here]
+    if info.local_ip not in here:                  # this PC is never in its own ARP table
+        mac = netinfo.get_mac(info.local_ip)
+        unsaved.append(replace(moved[mac], ip=info.local_ip) if mac in moved else models.Device(
+            info.local_ip, mac, info.hostname, replied_icmp=True, is_self=True))
+    return sorted([d for d in devices if d.ip in here] + _with_vendor(unsaved), key=lambda d: ipaddress.ip_address(d.ip))
+
+
+def _saved_and_connected(info, arp, saved):
+    """The devices connected now, then every other saved device (it left, or has not talked to this PC lately).
+    A saved device that moved to a new IP is counted once, at its new IP."""
+    connected = _connected(info, arp, saved)
+    seen = {d.ip for d in connected} | {d.mac for d in connected if d.mac}
+    return sorted(connected + [d for d in saved if d.ip not in seen and d.mac not in seen],
+                  key=lambda d: ipaddress.ip_address(d.ip))
+
+
+WIRED = "Wired connection"            # how the note starts on Ethernet; views check note.startswith(WIRED)
+NOT_CONNECTED = "Not connected to a network."
+
+
 def wifi_link():
-    """(this PC's WifiInfo or None, a note saying why there is none)."""
+    """(this PC's WifiInfo or None, a note saying why there is none: wired, not connected, or Windows hid it)."""
     try:
         link = wifi.read()
     except wifi.WifiUnavailable as error:
         return None, str(error)
-    return link, "" if link else "Not on Wi-Fi: this PC is wired or not connected."
+    if link:
+        return link, ""
+    wired = wired_link()
+    return None, f"{WIRED} through the {wired[0]} adapter." if wired else NOT_CONNECTED
+
+
+def wired_link():
+    """(adapter, link speed in Mbps or None) of the adapter this PC reaches the network through, or None when
+    offline. Called when there is no Wi-Fi link, so the adapter is Ethernet or another wired one."""
+    ip = netinfo.get_local_ip()
+    adapter = netinfo.get_adapter(ip) if ip else None
+    return (adapter, netinfo.get_link_speed(adapter)) if adapter else None
 
 
 def wifi_details():
-    """Connection view: (WifiInfo or None, note, nearby access points as (band, channel), advice line)."""
+    """Connection view: (WifiInfo or None, note, nearby access points as (band, channel), advice line,
+    (adapter, Mbps) when wired)."""
     link, note = wifi_link()
     nearby = wifi.nearby() if link else []
     advice = ""
     if link and link.band == "2.4 GHz" and wifi.best_24ghz_channel(nearby) != link.channel:
         advice = (f"Channel {wifi.best_24ghz_channel(nearby)} is the least crowded of 1, 6 and 11, the 2.4 GHz "
                   "channels that do not overlap: set it in the router.")
-    return link, note, nearby, advice
+    return link, note, nearby, advice, wired_link() if note.startswith(WIRED) else None
 
 
 def generate_report(fmt):
     """Feature 4: write a report of the current network state; returns the file's path."""
     info, arp, network, devices = _live()
     host_stats = _stats(devices, network)
+    connected = _connected(info, arp, devices)
+    summary = _with_health(statistics.summary(host_stats), network, connected,
+                           {device.ip: _device_pings(device, network) for device in connected})
     link, note = wifi_link()
     last = _last_verdict
     diagnosed_at, verdict = last[1:] if last and last[0] == network else ("", None)
     return report_builder.build({
-        "info": info, "devices": devices, "stats": host_stats, "summary": statistics.summary(host_stats),
+        "info": info, "devices": devices, "stats": host_stats, "summary": summary,
         "recommendations": _advice(info, arp, network, devices, host_stats, link),
         "pings": [ping for device in devices for ping in _device_pings(device, network)[-1:]],   # latest per device
         "verdict": verdict, "diagnosed_at": diagnosed_at, "ports": store.get_port_checks(network),
-        "events": store.get_events(network, 10), "wifi": wifi.describe(link) if link else note,
+        "events": store.get_events(network, 10), "wifi": f"Wi-Fi · {wifi.describe(link)}" if link else note,
         "usage_bytes": usage_today(),
     }, fmt)
 
@@ -465,12 +525,40 @@ def reports():
     return sorted(config.OUTPUT_DIR.glob("report_*.*"), reverse=True)
 
 
+def delete_report(path):
+    """Delete one generated report. Only a report file directly in the output folder, so a bad path deletes nothing."""
+    path = Path(path).resolve()
+    if (path.parent != config.OUTPUT_DIR.resolve() or not path.name.startswith("report_")
+            or path.suffix not in (".html", ".csv", ".pdf")):
+        raise ValueError("Only a report listed here can be deleted.")
+    path.unlink(missing_ok=True)                 # already deleted in Explorer: the list just refreshes
+
+
 def dashboard(started=None):
-    """Dashboard: the network summary, per-host statistics, recommendations and the Wi-Fi link in one call."""
-    info, arp, network, devices = _live(started) if started else _live()
-    host_stats = _stats(devices, network)
+    """Dashboard: the network summary, per-host statistics, recommendations and the Wi-Fi link in one call.
+    It counts the saved devices and the devices connected now, so a User or guest who cannot scan still sees some."""
+    info, arp, network, saved = _live(started) if started else _live()
+    devices = _saved_and_connected(info, arp, saved)
+    pings = {device.ip: _device_pings(device, network) for device in devices}
+    host_stats = [statistics.host_stats(device, pings[device.ip]) for device in devices]
+    summary = _with_health(statistics.summary(host_stats), network, _connected(info, arp, saved), pings)
     link = wifi_link()
-    return statistics.summary(host_stats), host_stats, _advice(info, arp, network, devices, host_stats, link[0]), link
+    return summary, host_stats, _advice(info, arp, network, devices, host_stats, link[0]), link
+
+
+def _with_health(summary, network, connected, pings):
+    """summary with the health score of the network as it is now: the devices connected now, judged on their
+    tests of the last HEALTH_WINDOW_H hours, and the latest diagnosis if it is that recent.
+    pings: {ip: every stored test}, covering each connected device."""
+    since = datetime.now() - timedelta(hours=config.HEALTH_WINDOW_H)
+    cutoff = since.isoformat(timespec="seconds")          # timestamps are ISO text, so text order is time order
+    recent = [statistics.host_stats(device, [p for p in pings[device.ip] if p.timestamp >= cutoff])
+              for device in connected]
+    last = _last_verdict
+    verdict = (last[2] if last and last[0] == network
+               and datetime.strptime(last[1], "%Y-%m-%d %H:%M:%S") >= since else None)
+    score, tested = statistics.health(recent, verdict)
+    return replace(summary, health_score=score, health_tested=tested, health_devices=len(connected))
 
 
 def recommendations():

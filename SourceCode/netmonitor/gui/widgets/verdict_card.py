@@ -65,14 +65,19 @@ class VerdictCard(ctk.CTkFrame):
         for label in (self.headline, self.details):
             label.configure(wraplength=max(160, int(logical_width - 4)))
 
-    def set_summary(self, score, critical, warnings):
-        """Cap displayed health when a critical finding needs attention."""
+    def set_summary(self, score, critical, warnings, tested=0, devices=0):
+        """Health, and how many of the devices connected now it rests on; capped while a critical finding is open."""
         self.findings = critical, warnings
         text, background, color = "Health · No data", theme.PAPER_GRID, theme.PAPER_TEXT
+        coverage = f"{tested} of {devices} tested"
         if score is not None:
             text = f"Health {min(score, CRITICAL_SCORE_CAP) if critical else score} / 100"
+            if tested < devices:
+                text += f" · {coverage}"
             if critical:
                 background, color = theme.RED_SOFT, theme.RED
+        elif devices:
+            text = f"Health · only {coverage}"          # too few recent tests to judge the network
         self.health.configure(text=text, fg_color=background, text_color=color)
         self._render()
 

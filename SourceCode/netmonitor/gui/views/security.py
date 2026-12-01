@@ -28,6 +28,7 @@ class SecurityView(ctk.CTkFrame):
                                     wraplength=520, text_color=theme.MUTED)
         self.status.pack(fill="x")
 
+        self.error = theme.ErrorBanner(self, after=header, fill="x", padx=theme.PAD, pady=(0, 12))
         filters = ctk.CTkFrame(self, fg_color="transparent")
         filters.pack(fill="x", padx=theme.PAD, pady=(0, 12))
         self.filters = {}
@@ -57,25 +58,34 @@ class SecurityView(ctk.CTkFrame):
             self._load(services.recommendations, self._show)
 
     def _retest(self):
-        self.status.configure(text="Re-testing devices…", text_color=theme.MUTED)
-        self._load(services.refresh_dashboard, lambda data: self._show(data[2]))
+        self._load(services.refresh_dashboard, lambda data: self._show(data[2]), pressed=self.refresh,
+                   text="Re-testing…", status="Re-testing devices…")
 
-    def _load(self, service, callback, *args):
+    def _load(self, service, callback, *args, pressed=None, text=None, status=None):
+        """Run service; the pressed button shows text, the status line spins (with status as its text)."""
         if self.busy:
             return
         self.busy = True
-        self.refresh.configure(state="disabled")
-        self.undo.configure(state="disabled")
+        self.error.hide()
+        for button in (self.refresh, self.undo):
+            if button is pressed:
+                theme.loading(button, text)
+            else:
+                button.configure(state="disabled")
+        self.status.configure(text_color=theme.MUTED)
+        theme.loading(self.status, status)
         run_async(service, *args, on_done=callback, on_error=self._show_error)
 
     def _ready(self):
         self.busy = False
+        for widget in (self.refresh, self.undo, self.status):
+            theme.loaded(widget)
         self.refresh.configure(state="normal")
         self.undo.configure(state="normal")
 
     def _mark_known(self, ip):
         if self.app.is_admin:
-            self._load(services.mark_known_change, self._marked, ip)
+            self._load(services.mark_known_change, self._marked, ip, status="Marking the device as known…")
         elif self.app.user is None:
             self.app.ask_login("Sign in to mark this device as known", "Only an administrator can confirm new devices.",
                                "Sign in and mark", mark_ip=ip)
@@ -88,7 +98,7 @@ class SecurityView(ctk.CTkFrame):
         self.on_show()
 
     def _undo(self):
-        self._load(services.undo_mark_known, self._undone, self.change)
+        self._load(services.undo_mark_known, self._undone, self.change, pressed=self.undo, text="Undoing…")
 
     def _hide_toast(self):
         self.change = None
@@ -136,4 +146,5 @@ class SecurityView(ctk.CTkFrame):
 
     def _show_error(self, error):
         self._ready()
-        self.status.configure(text=str(error), text_color=theme.RED)
+        self.error.show(error)
+        self.status.configure(text="Showing the last results." if self.recs else "", text_color=theme.MUTED)

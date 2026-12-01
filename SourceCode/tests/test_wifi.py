@@ -80,4 +80,7 @@ def test_wifi_link_turns_the_location_message_into_a_note(monkeypatch):
     monkeypatch.setattr(services.wifi, "read", withheld)
     assert services.wifi_link() == (None, "Windows needs Location access")
     monkeypatch.setattr(services.wifi, "read", lambda: None)
-    assert services.wifi_link()[1].startswith("Not on Wi-Fi")
+    monkeypatch.setattr(services, "wired_link", lambda: ("Ethernet", 1000))
+    assert services.wifi_link()[1] == "Wired connection through the Ethernet adapter."
+    monkeypatch.setattr(services, "wired_link", lambda: None)
+    assert services.wifi_link()[1] == services.NOT_CONNECTED

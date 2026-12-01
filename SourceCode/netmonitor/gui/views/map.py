@@ -1,4 +1,4 @@
-"""Map view: every device around the gateway, coloured by status, each link coloured by latency."""
+"""Map view: the devices connected now around the gateway, coloured by status, each link coloured by latency."""
 import customtkinter as ctk
 
 from netmonitor import models, services
@@ -24,7 +24,7 @@ class MapView(ctk.CTkFrame):
     def __init__(self, parent, app):
         super().__init__(parent, fg_color="transparent")
         self.app, self.data = app, ([], {}, set())       # the latest map_data(), redrawn when the filter changes
-        actions, self.verdict = theme.page_heading(self, "Map", "Devices discovered by this PC")
+        actions, self.verdict = theme.page_heading(self, "Map", "Devices connected now")
         self.filter_name = "All"
         self._reload_pending = False
         self.router_snapshot = None
@@ -37,6 +37,7 @@ class MapView(ctk.CTkFrame):
         self.refresh_button = theme.ActionButton(actions, text="Re-test devices", width=150, height=40, corner_radius=20,
                                                  image=theme.icon("refresh", size=16), command=self.refresh)
         self.refresh_button.pack(side="right", padx=(0, 8))
+        self.error = theme.ErrorBanner(self, after=actions.master, fill="x", padx=theme.PAD, pady=(0, 12))
         filters = ctk.CTkFrame(self, fg_color="transparent")
         filters.pack(fill="x", padx=theme.PAD, pady=(0, 12))
         self.filters = {}
@@ -99,6 +100,7 @@ class MapView(ctk.CTkFrame):
 
     def _router_clients(self):
         dialog = ctk.CTkToplevel(self)
+        theme.fade_in(dialog)
         dialog.title("Router Wi-Fi clients")
         dialog.geometry("550x350")
         dialog.transient(self.winfo_toplevel())
@@ -121,18 +123,18 @@ class MapView(ctk.CTkFrame):
                 mapped = sum(c.ip is not None for c in snapshot.clients)
                 notice.configure(text=f"Loaded {len(snapshot.clients)} clients · {mapped} with IPv4 addresses. "
                                       "Clients without IPv4 stay listed here.", text_color=theme.MUTED)
-                button.configure(state="normal")
+                theme.loaded(button)
                 clear.configure(state="normal")
                 self.refresh_after_watch()
 
         def failed(error):
             if dialog.winfo_exists():
                 notice.configure(text=str(error), text_color=theme.RED)
-                button.configure(state="normal")
+                theme.loaded(button)
                 clear.configure(state="normal" if self.router_snapshot else "disabled")
 
         def load():
-            button.configure(state="disabled")
+            theme.loading(button, "Reading…")
             clear.configure(state="disabled")
             run_async(services.read_router_clients, rows.get("1.0", "end-1c"), on_done=loaded, on_error=failed)
 
@@ -174,15 +176,22 @@ class MapView(ctk.CTkFrame):
         self._load("scan" if scan else "ping", "Scanning..." if scan else "Pinging every device...")
 
     def _load(self, update, message):
+        self.error.hide()
+        pressed = {"scan": self.scan_button, "ping": self.refresh_button}.get(update)
         for button in (self.refresh_button, self.scan_button):
-            button.configure(state="disabled")
-        self.verdict.configure(text=message, text_color=theme.MUTED)
+            if button is pressed:
+                theme.loading(button, "Scanning…" if update == "scan" else "Re-testing…")
+            else:
+                button.configure(state="disabled")
+        self.verdict.configure(text_color=theme.MUTED)
+        theme.loading(self.verdict, message or (None if self.data[0] else "Loading the map…"))
         args = (update, self.router_snapshot) if self.router_snapshot else (update,)
         run_async(services.map_data, *args, on_done=self._show, on_error=self._show_error)
 
     def _show(self, data):
         if not self.winfo_exists():
             return
+        theme.loaded(self.verdict)
         self.data = data
         self._ready()
         self._redraw()
@@ -200,7 +209,7 @@ class MapView(ctk.CTkFrame):
                 fg_color=theme.SURFACE, hover_color=theme.SUBTLE, text_color=theme.TEXT, border_width=1)
             button.configure(text=f"{name}  {counts[name]}", **style)
         local = sum(not d.router_only for d in devices)
-        summary = f"{local} devices discovered by this PC" if local else "Devices discovered by this PC"
+        summary = f"{local} devices connected now" if local else "Devices connected now"
         if last_scan := max((d.last_seen for d in devices), default=""):
             summary += f" · Last scan {last_scan[:16].replace('T', ' ')}"
         if ipv6 := sum(bool(d.ipv6_addresses) for d in devices):
@@ -210,13 +219,17 @@ class MapView(ctk.CTkFrame):
         self.verdict.configure(text=summary, text_color=theme.MUTED)
 
     def _ready(self):
+        for button in (self.refresh_button, self.scan_button):
+            theme.loaded(button)
         self.refresh_button.configure(state="normal")
         self.scan_button.configure(state=self.scan_state)
 
     def _show_error(self, error):
         if self.winfo_exists():
             self._ready()
-            self.verdict.configure(text=str(error), text_color=theme.RED)
+            theme.loaded(self.verdict)
+            self.error.show(error)
+            self._redraw()                            # the subtitle goes back to the last map's summary
             self._finish_watch_reload()
 
     def _finish_watch_reload(self):

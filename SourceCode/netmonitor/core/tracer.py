@@ -41,11 +41,17 @@ def segment(hop: Hop) -> str:
     return "ISP access network" if address.is_private or address in CGNAT else "internet"
 
 
+def reached(hops: list[Hop], target: str) -> bool:
+    """True when the last hop is the target itself and it answered."""
+    last_address = hops[-1].address if hops else None
+    return bool(last_address) and last_address.split("%", 1)[0] == target.split("%", 1)[0] \
+        and hops[-1].avg_ms is not None
+
+
 def analyse(hops: list[Hop], target: str) -> tuple[str, str]:
     """("good" or "warn", one plain sentence) saying whether the target was reached and where delay starts."""
     answered = [h for h in hops if h.avg_ms is not None]
-    last_address = hops[-1].address if hops else None
-    if not last_address or last_address.split("%", 1)[0] != target.split("%", 1)[0] or hops[-1].avg_ms is None:
+    if not reached(hops, target):
         if not answered:
             return "warn", f"No router answered; {target} was not reached."
         last = answered[-1]

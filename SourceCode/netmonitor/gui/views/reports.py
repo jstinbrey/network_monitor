@@ -1,6 +1,7 @@
 """Create a report and reopen saved files from the same screen."""
 from datetime import datetime
 import os
+from tkinter import messagebox
 
 import customtkinter as ctk
 
@@ -70,6 +71,7 @@ class ReportsView(ctk.CTkFrame):
         self.status.pack(side="left", fill="x", expand=True, padx=12, pady=4)
         self.list = ctk.CTkScrollableFrame(saved, fg_color=theme.SURFACE, corner_radius=0)
         self.list.pack(fill="both", expand=True, padx=(16, 8), pady=(4, 12))
+        self.error = theme.ErrorBanner(saved, before=self.list._parent_frame, fill="x", padx=20, pady=6)
 
     def _choose(self, name):
         self.format = name
@@ -83,11 +85,14 @@ class ReportsView(ctk.CTkFrame):
 
     def generate(self):
         self.saved_path = None
-        self.generate_button.configure(state="disabled")
-        self._notice("Generating report…", theme.SUBTLE, theme.MUTED)
+        self.error.hide()
+        theme.loading(self.generate_button, "Generating…")
+        self._notice(f"Generating the {self.format} report…", theme.SUBTLE, theme.MUTED)
+        theme.loading(self.status)
         run_async(services.generate_report, self.format.lower(), on_done=self._generated, on_error=self._show_error)
 
     def _notice(self, message, background, foreground):
+        theme.loaded(self.status)
         self.banner.configure(fg_color=background)
         self.status.configure(text=message, text_color=foreground)
         if self.saved_path:
@@ -99,7 +104,7 @@ class ReportsView(ctk.CTkFrame):
     def _generated(self, path):
         self.saved_path = path
         self._notice(f"Saved {path.name}", theme.GREEN_SOFT, theme.GREEN)
-        self.generate_button.configure(state="normal")
+        theme.loaded(self.generate_button)
         self.on_show()
 
     def _show_reports(self, paths):
@@ -117,9 +122,15 @@ class ReportsView(ctk.CTkFrame):
             fmt = path.suffix[1:].upper()
             icon = FORMATS.get(fmt, ("reports", ""))[0]
             theme.icon_badge(row, icon, 32, theme.SUBTLE, theme.TEXT_2, 16).pack(side="left", padx=(8, 10), pady=6)
+            delete = theme.ActionButton(row, text="", width=34, height=34, corner_radius=17,
+                                        image=theme.icon("trash", theme.RED, 14),
+                                        command=lambda item=path: self._delete(item),
+                                        **dict(theme.GHOST, hover_color=theme.RED_SOFT))
+            delete.pack(side="right", padx=(0, 6))
+            theme.tooltip(delete, "Delete this report")
             theme.ActionButton(row, text="Open", width=86, height=34, corner_radius=17,
                                image=theme.icon("external", size=14), command=lambda item=path: self._open(item)).pack(
-                side="right", padx=(8, 6))
+                side="right", padx=(8, 4))
             ctk.CTkLabel(row, text=fmt, width=36, font=theme.CAPTION_FONT, text_color=theme.MUTED).pack(side="right")
             details = ctk.CTkFrame(row, fg_color="transparent")
             details.pack(side="left", fill="x", expand=True, pady=6)
@@ -131,6 +142,19 @@ class ReportsView(ctk.CTkFrame):
         self.count.configure(text=f"{count} {'file' if count == 1 else 'files'} · newest first")
         if count == 0:
             ctk.CTkLabel(self.list, text="No reports yet.", text_color=theme.MUTED).pack(anchor="w", pady=8)
+
+    def _delete(self, path):
+        """Delete one report once the user confirms, then refresh the list."""
+        if not messagebox.askyesno("Delete report", f"Delete {path.name}?\nThe file is removed from the reports "
+                                                    "folder and cannot be restored.", parent=self):
+            return
+
+        def deleted(_):
+            if self.saved_path == path:              # the "Saved …" banner pointed at this file
+                self.saved_path = None
+                self.banner.pack_forget()
+            self.on_show()
+        run_async(services.delete_report, path, on_done=deleted, on_error=self._show_error)
 
     def _open_latest(self):
         if self.saved_path:
@@ -147,5 +171,7 @@ class ReportsView(ctk.CTkFrame):
 
     def _show_error(self, error):
         self.saved_path = None
-        self._notice(str(error), theme.RED_SOFT, theme.RED)
-        self.generate_button.configure(state="normal")
+        theme.loaded(self.status)
+        self.banner.pack_forget()                    # the error banner takes the notice's place
+        self.error.show(error)
+        theme.loaded(self.generate_button)

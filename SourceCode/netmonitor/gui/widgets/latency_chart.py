@@ -52,6 +52,7 @@ class LatencyChart(ctk.CTkFrame):
     def _apply_palette(self, _mode=None):
         background, text, border = map(theme.color, (BACKGROUND, TEXT, theme.BORDER))
         self.figure.set_facecolor(background)
+        self.canvas.get_tk_widget().configure(background=background)   # not white before a draw or after a resize
         self.axes.set_facecolor(background)
         self.axes.title.set_color(text)
         self.axes.yaxis.label.set_color(text)

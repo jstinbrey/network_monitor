@@ -60,6 +60,12 @@ def get_adapter(ip: str) -> str | None:
     return None
 
 
+def get_link_speed(adapter: str) -> int | None:
+    """The adapter's link speed in Mbps as Windows reports it (agreed with the router or switch), or None."""
+    stats = psutil.net_if_stats().get(adapter)
+    return stats.speed if stats and stats.speed else None
+
+
 def get_mac(ip: str) -> str | None:
     """Return the MAC address of the adapter that owns `ip`, or None."""
     for addresses in psutil.net_if_addrs().values():

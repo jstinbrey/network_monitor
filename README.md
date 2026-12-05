@@ -2,7 +2,7 @@
 
 NetMonitor is a Windows desktop app for monitoring a local network. It discovers devices, measures latency and packet loss, tracks connection health, and exports reports. **Diagnose network** tests this PC, the router, internet access, and DNS, then explains where a problem starts and what to check next.
 
-Final project for CCS 234 (Communications and Networking), West Visayas State University, CICT.
+Final project for CCS 234 (Communications and Networking), West Visayas State University, CICT, by Justin Brey, Michelle Juanico and Allyn Ledesma.
 
 ![Devices view with the Printer details drawer open, showing recent latency, uptime, and ping and traceroute actions](Documentation/screenshots/devices_view.png)
 
@@ -51,7 +51,7 @@ The source build saves its database in `SourceCode/data/netmonitor.db` and gener
 
 ## Using it
 
-NetMonitor opens as a guest. For your first scan, click **Admin sign in** in the sidebar and create the first administrator account. Use a password of at least eight characters that differs from the username. This account is managed inside NetMonitor.
+NetMonitor opens as a guest and offers to diagnose the network. For your first scan, click **Admin sign in** in the sidebar and create the first administrator account. Use a password of at least eight characters that differs from the username. This account is managed inside NetMonitor.
 
 1. In **Devices**, click **Scan network**. Use the search and status filters to narrow the list.
 2. Click a device row to open its details, or select several checkboxes and click **Ping** in the selection bar. The drawer shows recent tests, uptime when available, and actions for **Ping**, **Continuous ping**, and **Traceroute**.
@@ -62,8 +62,8 @@ Use the **IPv4 / IPv6** switch in **Ping** or **Traceroute** to choose an addres
 
 | Access | Available actions |
 |---|---|
-| Guest or signed-in User | View stored devices and history, run ping, traceroute, and diagnosis, and generate reports. |
-| Administrator | All of the above, plus scan the network, check ports, rename devices, mark devices as known, and turn on **Watch**. Use **Admin** to manage accounts, set bandwidth limits and the watch interval, or clear the current network’s history. |
+| Guest or signed-in User | **Dashboard**, **Map**, **Ping**, **Traceroute**, **Connection**, **Reports** and **Security**. Run diagnosis, ping and traceroute, open a device’s details from the Map, and generate reports. |
+| Administrator | All of the above, plus the **Devices**, **Statistics** and **Admin** views. Scan the network, check ports, rename devices, mark devices as known, and turn on **Watch**. Use **Admin** to manage accounts, set bandwidth limits and the watch interval, or clear the current network’s history. |
 
 If **Connection** asks for Location access, search Windows Settings for **Location** and allow desktop apps to access it to show Wi-Fi details.
 
@@ -92,7 +92,7 @@ Run the tests from `SourceCode` after setup.
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-The suite covers address and gateway detection, ping and ARP parsing, statistics, storage, report generation, recommendation rules, and keyboard focus. It uses fixtures for network outputs.
+The 215 tests cover address and gateway detection, ping, ARP and traceroute parsing, statistics, storage, report generation, recommendation rules, accounts and roles, and keyboard focus. They use saved command output instead of the live network.
 
 ## Project layout
 
@@ -110,7 +110,11 @@ SourceCode/
     resources/      theme, fonts, icons and IEEE MAC vendor registry (oui.csv)
     templates/      HTML report template
   tests/            pytest suite
-Documentation/      progress report, diagrams, screenshots
+Documentation/      proposal, progress and final reports, diagrams,
+                    screenshots, Wireshark ping test
+Presentation/       presentation slides
+BREY_JUSTIN_JUANICO_MICHELLE_LEDESMA_ALLYN_FINALPROJECT.rar
+                    submitted project archive (stored with Git LFS)
 ```
 
 ## Making a release

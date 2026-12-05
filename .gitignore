@@ -23,3 +23,11 @@ ui inspo/
 
 # Handoff notes for the next model; local only
 HANDOFF.md
+
+remotion-video/
+
+docs/
+
+Documentation/NetMonitor Demo Video Flow and Script.pdf
+
+Documentation/wireshark/*.pcapng
